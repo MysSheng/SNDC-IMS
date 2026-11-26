@@ -76,6 +76,7 @@ dependencies {
     implementation(libs.retrofit.kotlinx.serialization)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.androidsvg)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

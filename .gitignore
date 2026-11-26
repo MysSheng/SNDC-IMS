@@ -36,3 +36,8 @@ local.properties
 *.xlsx
 *.xls
 *.csv
+
+# --- 平面圖、圖卡位置等場域資料：只放團部伺服器，不上傳公開 GitHub ---
+/maps/
+# App 內的平面圖複本（開發時從 maps/ 手動複製）
+/app/src/main/assets/maps/

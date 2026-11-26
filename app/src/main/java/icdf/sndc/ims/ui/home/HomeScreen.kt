@@ -31,7 +31,7 @@ fun HomeScreen(username: String, onOpenSmartOffice: () -> Unit, onOpenNavigation
             TextButton(onClick = onLogout) { Text(tr("登出", "Log out")) }
         }
         EntryCard(tr("智慧辦公室管理系統", "Smart Office"), tr("資產清冊：新增、查詢、修改、刪除", "Asset register: create, search, edit, delete"), onOpenSmartOffice)
-        EntryCard(tr("智慧導航系統", "Smart Navigation"), tr("功能尚未開放", "Not available yet"), onOpenNavigation)
+        EntryCard(tr("智慧導航系統", "Smart Navigation"), tr("樓層平面圖：1F／2F", "Floor plans: 1F / 2F"), onOpenNavigation)
     }
 }
 

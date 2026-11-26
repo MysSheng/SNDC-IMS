@@ -109,6 +109,7 @@ Copy-Item .env.example .env   # 再編輯 .env 填入密碼
    sndc.debugApiBaseUrl=http://10.0.2.2:8080/api/v1/
    sndc.releaseApiBaseUrl=https://<電腦名稱>.<tailnet>.ts.net/api/v1/
    ```
+5. 智慧導航的平面圖不在 Git 裡：把 `maps/1F/floor_1F.svg`、`maps/2F/floor_2F.svg` 複製到 `app/src/main/assets/maps/`（檔名不變）。缺檔時 App 不會當掉，只會顯示「找不到平面圖檔案」。
 
 App 的行為：
 - 會記住上次登入的使用者名稱，但**不保存 PIN，也不保存 Token**。App 關閉後要重新輸入 PIN。
@@ -354,6 +355,7 @@ By default the backend only listens on `127.0.0.1`, so other devices on the LAN 
    sndc.debugApiBaseUrl=http://10.0.2.2:8080/api/v1/
    sndc.releaseApiBaseUrl=https://<computer-name>.<tailnet>.ts.net/api/v1/
    ```
+5. The Smart Navigation floor plans are not in Git: copy `maps/1F/floor_1F.svg` and `maps/2F/floor_2F.svg` to `app/src/main/assets/maps/` (same file names). If they are missing the app does not crash; it shows "Floor plan file not found".
 
 App behavior:
 - It remembers the last username but **does not store the PIN or the token**. After the app is closed, the PIN must be entered again.

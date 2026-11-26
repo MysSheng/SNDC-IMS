@@ -25,6 +25,7 @@ import icdf.sndc.ims.ui.auth.RegisterScreen
 import icdf.sndc.ims.ui.auth.RegisterViewModel
 import icdf.sndc.ims.ui.home.HomeScreen
 import icdf.sndc.ims.ui.home.PlaceholderScreen
+import icdf.sndc.ims.ui.navigation.FloorPlanScreen
 import icdf.sndc.ims.ui.common.tr
 
 private object Routes {
@@ -145,10 +146,12 @@ fun SndcNavHost(container: AppContainer) {
             )
         }
         composable(Routes.NAVIGATION) {
-            PlaceholderScreen(
-                title = tr("智慧導航系統", "Smart Navigation"),
-                message = tr("功能尚未開放。", "Not available yet."),
+            FloorPlanScreen(
                 onBack = { nav.popBackStack() },
+                onRoomClick = { floor, room ->
+                    // TODO: 房間互動之後設計（例如顯示該房間的資產清單、導引前往）
+                    android.util.Log.d("FloorPlan", "onRoomClick ${floor.label}/${room.id}")
+                },
             )
         }
     }
