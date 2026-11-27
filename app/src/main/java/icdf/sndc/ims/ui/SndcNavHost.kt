@@ -26,6 +26,8 @@ import icdf.sndc.ims.ui.auth.RegisterViewModel
 import icdf.sndc.ims.ui.home.HomeScreen
 import icdf.sndc.ims.ui.home.PlaceholderScreen
 import icdf.sndc.ims.ui.navigation.FloorPlanScreen
+import icdf.sndc.ims.ui.navigation.LocationSelectScreen
+import icdf.sndc.ims.ui.navigation.NavLocation
 import icdf.sndc.ims.ui.common.tr
 
 private object Routes {
@@ -34,12 +36,14 @@ private object Routes {
     const val HOME = "home"
     const val SMART_OFFICE = "smart-office"
     const val NAVIGATION = "navigation"
+    const val FLOOR_PLAN = "navigation/floor-plan/{locationId}"
     const val ASSET_DETAIL = "asset/{id}"
     const val ASSET_FORM = "asset-form?id={id}&year={year}&quarter={quarter}"
     const val GUIDE = "guide?location={location}"
 
     fun guide(location: String?) = if (location == null) "guide" else "guide?location=${android.net.Uri.encode(location)}"
 
+    fun floorPlan(locationId: String) = "navigation/floor-plan/$locationId"
     fun assetDetail(id: String) = "asset/$id"
     fun assetForm(id: String? = null, year: Int? = null, quarter: Int? = null): String {
         val params = buildList {
@@ -145,12 +149,28 @@ fun SndcNavHost(container: AppContainer) {
                 onSaved = { nav.popBackStack() },
             )
         }
+        // 智慧導航：先選地點，有平面圖的地點（目前只有資料中心）再進入平面圖
         composable(Routes.NAVIGATION) {
-            FloorPlanScreen(
+            LocationSelectScreen(
                 onBack = { nav.popBackStack() },
-                onRoomClick = { floor, room ->
-                    // TODO: 房間互動之後設計（例如顯示該房間的資產清單、導引前往）
-                    android.util.Log.d("FloorPlan", "onRoomClick ${floor.label}/${room.id}")
+                onOpenFloorPlan = { location -> nav.navigate(Routes.floorPlan(location.id)) },
+            )
+        }
+        composable(
+            Routes.FLOOR_PLAN,
+            arguments = listOf(navArgument("locationId") { type = NavType.StringType }),
+        ) { entry ->
+            val location = NavLocation.fromId(entry.arguments?.getString("locationId")) ?: NavLocation.DATA_CENTER
+            FloorPlanScreen(
+                location = location,
+                onBack = { nav.popBackStack() },
+                onViewAssets = { floor, room ->
+                    // TODO: 「查看資產」之後設計（例如列出此房間的資產）
+                    android.util.Log.d("FloorPlan", "onViewAssets ${location.id}/${floor.label}/${room.id}")
+                },
+                onNavigate = { floor, room ->
+                    // TODO: 「導引」之後設計（例如室內導引前往此房間）
+                    android.util.Log.d("FloorPlan", "onNavigate ${location.id}/${floor.label}/${room.id}")
                 },
             )
         }
