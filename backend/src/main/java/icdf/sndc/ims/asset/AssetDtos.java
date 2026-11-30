@@ -1,6 +1,8 @@
 package icdf.sndc.ims.asset;
 
 import icdf.sndc.ims.common.RefDto;
+import icdf.sndc.ims.office.OfficeDtos.OfficeRef;
+import icdf.sndc.ims.office.OfficeDtos.OfficeTarget;
 import icdf.sndc.ims.period.PeriodDtos.PeriodRef;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
@@ -97,6 +99,8 @@ public final class AssetDtos {
             LocalDate expectedExpiryDate,
             ExpiryStatus expiryStatus,
             RefDto location,
+            /** 存放辦公室；尚未存放時為 null。 */
+            OfficeRef office,
             String specification,
             String acquisitionType,
             String unit,
@@ -122,6 +126,7 @@ public final class AssetDtos {
                     expiry,
                     ExpiryStatus.of(expiry, today, soonDays),
                     a.getLocation() == null ? null : new RefDto(a.getLocation().getId(), a.getLocation().getName()),
+                    OfficeRef.of(a.getOffice()),
                     a.getSpecification(),
                     a.getAcquisitionType(),
                     a.getUnit(),
@@ -157,14 +162,18 @@ public final class AssetDtos {
             Integer year,
             Integer quarter,
             /** 名稱完全符合其中任一個（AI 助理把「椅子／chair」對應到實際名稱，例如辦公椅、電腦椅）。 */
-            java.util.List<String> itemNames
+            java.util.List<String> itemNames,
+            /** 存放辦公室。 */
+            UUID officeId,
+            /** true：只列出尚未存放到任何辦公室的資產。 */
+            boolean noOffice
     ) {
         /** 是否至少有一個條件（批次修改／刪除時必須有條件，避免誤刪全部）。 */
         public boolean hasAnyCondition() {
             return keyword != null || assetCode != null || itemName != null || techMission != null || color != null
                     || managerId != null || locationId != null || expiryStatus != null || purchasedFrom != null
                     || purchasedTo != null || expiresFrom != null || expiresTo != null || minQuantity != null
-                    || year != null || (itemNames != null && !itemNames.isEmpty());
+                    || year != null || (itemNames != null && !itemNames.isEmpty()) || officeId != null || noOffice;
         }
     }
 
@@ -201,4 +210,19 @@ public final class AssetDtos {
             UUID id,
             @Size(max = 2000, message = "Remarks must be at most 2000 characters")
             String remarks) {}
+
+    /**
+     * 批次設定存放辦公室：office 為 null 代表清除。重複的 id 只處理一次。
+     */
+    public record AssignOfficeRequest(
+            @jakarta.validation.constraints.NotEmpty(message = "Select at least one asset")
+            @Size(max = 1000, message = "At most 1000 assets per request")
+            List<@NotNull UUID> assetIds,
+            OfficeTarget office) {}
+
+    /**
+     * updated：辦公室實際有變更的筆數；moved：其中原本在另一間辦公室的筆數；
+     * unchanged：原本就在目標辦公室（或清除時本來就沒有）的筆數；skipped：不存在或已刪除的 id。
+     */
+    public record AssignOfficeResult(int updated, int moved, int unchanged, List<UUID> skipped) {}
 }

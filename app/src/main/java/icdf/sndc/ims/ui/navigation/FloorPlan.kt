@@ -27,9 +27,9 @@ class FloorPlanData(
     val height: Float,
     val rooms: List<FloorRoom>,
 ) {
-    /** 以 SVG 座標做點擊判定；多個區域重疊時取面積最小者（較精確的那一間）。 */
-    fun roomAt(x: Float, y: Float): FloorRoom? =
-        rooms.filter { it.bounds.contains(x, y) }.minByOrNull { it.bounds.width() * it.bounds.height() }
+    /** 以 SVG 座標做點擊判定（只考慮 [selectable] 的區域）；多個區域重疊時取面積最小者（較精確的那一間）。 */
+    fun roomAt(x: Float, y: Float, selectable: (FloorRoom) -> Boolean = { true }): FloorRoom? =
+        rooms.filter { it.bounds.contains(x, y) && selectable(it) }.minByOrNull { it.bounds.width() * it.bounds.height() }
 }
 
 object FloorPlanLoader {

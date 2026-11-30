@@ -6,12 +6,17 @@ import icdf.sndc.ims.data.AssetRepository
 import icdf.sndc.ims.data.remote.ApiResult
 import icdf.sndc.ims.data.remote.AgentFiltersDto
 import icdf.sndc.ims.data.remote.AssetDto
+import icdf.sndc.ims.data.remote.OfficeDto
+import icdf.sndc.ims.data.remote.OfficeTargetDto
 import icdf.sndc.ims.data.remote.PeriodDto
 import icdf.sndc.ims.data.remote.RefDto
 import icdf.sndc.ims.data.remote.WriteOffItemDto
 import icdf.sndc.ims.ui.common.AppPrefs
 import icdf.sndc.ims.ui.common.toUserMessage
 import icdf.sndc.ims.ui.common.tr
+import icdf.sndc.ims.ui.navigation.NavLocation
+import icdf.sndc.ims.ui.navigation.label
+import icdf.sndc.ims.ui.navigation.officeLabel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +42,10 @@ data class AssetListUiState(
     val location: RefDto? = null,
     val custodian: RefDto? = null,
     val expiry: ExpiryFilter = ExpiryFilter.ALL,
+    /** 存放辦公室篩選：office 為選定的辦公室；noOffice 為「尚未存放」。兩者皆無代表全部。 */
+    val office: RefDto? = null,
+    val noOffice: Boolean = false,
+    val officeOptions: List<OfficeDto> = emptyList(),
     /** 盤點期別：先選年度，再選季度；null 代表「全部」。 */
     val year: Int? = null,
     val quarter: Int? = null,
@@ -64,10 +73,12 @@ data class AssetListUiState(
     val exporting: Boolean = false,
     /** 匯出完成、等待使用者選擇存檔位置的檔案。 */
     val pendingExport: AssetRepository.ExportedFile? = null,
+    /** 批次存放辦公室的對話框（null 代表沒有開啟）；放在 ViewModel，前往平面圖選房間再回來時仍保留。 */
+    val storeOffice: StoreOfficeDraft? = null,
 ) {
     val hasMore: Boolean get() = page + 1 < totalPages
     val hasFilters: Boolean get() = keyword.isNotBlank() || location != null || custodian != null ||
-        expiry != ExpiryFilter.ALL || agentExtra != null || year != null
+        expiry != ExpiryFilter.ALL || agentExtra != null || year != null || office != null || noOffice
 
     /** 年度下拉選單：有資料的年度（新到舊）。 */
     val yearOptions: List<Int> get() = periods.map { it.year }.distinct()
@@ -80,6 +91,7 @@ data class AssetListUiState(
     fun toFilters() = (agentExtra ?: AssetRepository.Filters()).copy(
         keyword = keyword, locationId = location?.id, managerId = custodian?.id, expiryStatus = expiry.apiValue,
         year = year, quarter = quarter,
+        officeId = office?.id, noOffice = noOffice && office == null,
     )
 }
 
@@ -94,6 +106,12 @@ class AssetListViewModel(private val repo: AssetRepository) : ViewModel() {
     fun setLocation(ref: RefDto?) { _state.update { it.copy(location = ref) }; refresh() }
     fun setCustodian(ref: RefDto?) { _state.update { it.copy(custodian = ref) }; refresh() }
     fun setExpiry(f: ExpiryFilter) { _state.update { it.copy(expiry = f) }; refresh() }
+
+    /** 存放辦公室篩選：office = null 且 noOffice = false 代表全部。 */
+    fun setOfficeFilter(office: RefDto?, noOffice: Boolean) {
+        _state.update { it.copy(office = office, noOffice = noOffice && office == null) }
+        refresh()
+    }
 
     /** 選年度時清除季度（季度選項依年度而定）。 */
     fun setYear(year: Int?) { _state.update { it.copy(year = year, quarter = null) }; refresh() }
@@ -215,6 +233,7 @@ class AssetListViewModel(private val repo: AssetRepository) : ViewModel() {
     fun clearFilters() {
         _state.update {
             it.copy(keyword = "", location = null, custodian = null, expiry = ExpiryFilter.ALL,
+                office = null, noOffice = false,
                 agentExtra = null, agentExtraLabel = null, year = null, quarter = null)
         }
         refresh()
@@ -244,6 +263,8 @@ class AssetListViewModel(private val repo: AssetRepository) : ViewModel() {
                 location = f.location,
                 custodian = f.custodian,
                 expiry = ExpiryFilter.entries.firstOrNull { e -> e.apiValue == f.expiryStatus } ?: ExpiryFilter.ALL,
+                office = null,
+                noOffice = false,
                 year = f.year,
                 quarter = f.quarter?.takeIf { f.year != null },
                 agentExtra = if (labels.isEmpty()) null else extra,
@@ -267,11 +288,101 @@ class AssetListViewModel(private val repo: AssetRepository) : ViewModel() {
             is ApiResult.Success -> r.data.map { RefDto(it.id, it.displayName) }
             is ApiResult.Failure -> null
         }
+        val offices = when (val r = repo.listOffices()) {
+            is ApiResult.Success -> r.data
+            is ApiResult.Failure -> null
+        }
         _state.update {
             it.copy(
                 locationOptions = locs ?: it.locationOptions,
                 custodianOptions = mgrs ?: it.custodianOptions,
+                officeOptions = offices ?: it.officeOptions,
             )
+        }
+    }
+
+    // ---------------- 批次存放辦公室 ----------------
+
+    fun startStoreOffice() {
+        if (_state.value.selected.isEmpty()) return
+        _state.update { it.copy(storeOffice = StoreOfficeDraft()) }
+    }
+
+    private fun updateStoreOffice(f: (StoreOfficeDraft) -> StoreOfficeDraft) =
+        _state.update { s -> s.copy(storeOffice = s.storeOffice?.let(f)) }
+
+    /** 只有有平面圖的地點可選；換地點時清除已選的辦公室。 */
+    fun setStoreSite(site: NavLocation) {
+        if (!site.hasFloorPlan) return
+        updateStoreOffice { if (it.site == site) it else it.copy(site = site, office = null) }
+    }
+
+    /** 從平面圖選房間回來。 */
+    fun setStoreOfficePick(pick: OfficePick) = updateStoreOffice {
+        it.copy(site = NavLocation.fromId(pick.siteId) ?: it.site, office = pick, clear = false)
+    }
+
+    fun setStoreClear(clear: Boolean) = updateStoreOffice { it.copy(clear = clear) }
+
+    fun cancelStoreOffice() = _state.update { it.copy(storeOffice = null) }
+
+    /** 從移動確認頁返回對話框。 */
+    fun backFromStoreConfirm() = updateStoreOffice { it.copy(moves = null) }
+
+    /**
+     * 按下確定：若有資產目前在「其他」辦公室（清除時：已有辦公室），先列出讓使用者確認；否則直接存放。
+     */
+    fun submitStoreOffice() {
+        val s = _state.value
+        val d = s.storeOffice ?: return
+        if (d.saving || (!d.clear && d.office == null)) return
+        val target = if (d.clear) null else d.office
+        val toLabel = target?.label() ?: tr("（無）", "(none)")
+        val moves = s.selected.values
+            .filter { a ->
+                val o = a.office ?: return@filter false
+                target == null || o.siteCode != target.siteId || o.floor != target.floor || o.roomCode != target.roomCode
+            }
+            .sortedBy { it.assetCode }
+            .map { OfficeMove(it.assetCode, it.itemName, it.office!!.label(), toLabel) }
+        if (moves.isNotEmpty()) updateStoreOffice { it.copy(moves = moves) } else assignOffice()
+    }
+
+    /** 確認頁按下「確認」後才真正寫入。 */
+    fun confirmStoreOffice() = assignOffice()
+
+    private fun assignOffice() {
+        val s = _state.value
+        val d = s.storeOffice ?: return
+        if (d.saving) return
+        val target = if (d.clear) null else d.office ?: return
+        updateStoreOffice { it.copy(saving = true) }
+        viewModelScope.launch {
+            val body = target?.let { OfficeTargetDto(it.siteId, it.floor, it.roomCode, it.roomName.ifBlank { null }) }
+            when (val r = repo.assignOffice(s.selected.keys.toList(), body)) {
+                is ApiResult.Success -> {
+                    val n = r.data.updated + r.data.unchanged
+                    val k = r.data.moved
+                    val skipped = r.data.skipped.size
+                    val msg = buildString {
+                        if (target == null) {
+                            append(tr("已清除 $n 筆資產的存放辦公室", "Cleared the office of $n assets"))
+                        } else {
+                            val label = target.label()
+                            append(tr("已將 $n 筆資產存放到 $label", "Stored $n assets in $label"))
+                            if (k > 0) append(tr("（其中 $k 筆從其他辦公室移入）", " ($k moved from another office)"))
+                        }
+                        if (skipped > 0) append(tr("；$skipped 筆已不存在，未處理", "; $skipped no longer exist and were skipped"))
+                    }
+                    _state.update { it.copy(storeOffice = null, selected = emptyMap(), message = msg) }
+                    refresh()
+                    loadOptions()
+                }
+                is ApiResult.Failure -> {
+                    updateStoreOffice { it.copy(saving = false) }
+                    _state.update { it.copy(message = r.error.toUserMessage()) }
+                }
+            }
         }
     }
 
@@ -360,3 +471,31 @@ data class WriteOffDraft(
         const val DEFAULT_REASON = "報廢原因:超過使用年限且損壞。"
     }
 }
+
+/** 在平面圖上選到的房間；siteId 為 NavLocation.id。 */
+data class OfficePick(val siteId: String, val floor: String, val roomCode: String, val roomName: String) {
+    fun label(): String = officeLabel(siteId, floor, roomCode, roomName)
+
+    /** 經由 SavedStateHandle 傳回（Bundle 支援 ArrayList<String>）。 */
+    fun toList(): ArrayList<String> = arrayListOf(siteId, floor, roomCode, roomName)
+
+    companion object {
+        const val RESULT_KEY = "officePick"
+
+        fun fromList(list: List<String>?): OfficePick? =
+            list?.takeIf { it.size == 4 }?.let { OfficePick(it[0], it[1], it[2], it[3]) }
+    }
+}
+
+/** 確認頁的一列：資產目前在 from，將移到 to。 */
+data class OfficeMove(val assetCode: String, val itemName: String, val from: String, val to: String)
+
+data class StoreOfficeDraft(
+    val site: NavLocation = NavLocation.DATA_CENTER,
+    val office: OfficePick? = null,
+    /** true：清除所選資產的存放辦公室。 */
+    val clear: Boolean = false,
+    /** 非 null 時顯示移動確認頁（列出目前在其他辦公室的資產）。 */
+    val moves: List<OfficeMove>? = null,
+    val saving: Boolean = false,
+)

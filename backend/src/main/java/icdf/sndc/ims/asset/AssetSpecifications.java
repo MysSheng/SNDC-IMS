@@ -27,6 +27,7 @@ final class AssetSpecifications {
             if (query != null && query.getResultType() != Long.class && query.getResultType() != long.class) {
                 root.fetch("manager", JoinType.LEFT);
                 root.fetch("location", JoinType.LEFT);
+                root.fetch("office", JoinType.LEFT);
             }
             List<Predicate> p = new ArrayList<>();
             p.add(cb.isNull(root.get("deletedAt")));
@@ -55,6 +56,12 @@ final class AssetSpecifications {
             }
             if (q.locationId() != null) {
                 p.add(cb.equal(root.get("location").get("id"), q.locationId()));
+            }
+            if (q.officeId() != null) {
+                p.add(cb.equal(root.get("office").get("id"), q.officeId()));
+            }
+            if (q.noOffice()) {
+                p.add(cb.isNull(root.get("office")));
             }
             if (q.expiryStatus() != null) {
                 Path<LocalDate> expiry = root.get("expectedExpiryDate");

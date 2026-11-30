@@ -13,7 +13,7 @@ import java.util.UUID;
 
 public interface AssetRepository extends JpaRepository<Asset, UUID>, JpaSpecificationExecutor<Asset> {
 
-    @EntityGraph(attributePaths = {"manager", "location"})
+    @EntityGraph(attributePaths = {"manager", "location", "office"})
     Optional<Asset> findByIdAndDeletedAtIsNull(UUID id);
 
     /** 含 Soft Deleted 紀錄：asset_code 全域唯一。 */
@@ -24,7 +24,7 @@ public interface AssetRepository extends JpaRepository<Asset, UUID>, JpaSpecific
     /** 含 Soft Deleted 紀錄（匯入時同編號的已刪除資產會被恢復）。 */
     List<Asset> findByAssetCodeIn(Collection<String> assetCodes);
 
-    @EntityGraph(attributePaths = {"manager", "location"})
+    @EntityGraph(attributePaths = {"manager", "location", "office"})
     List<Asset> findByIdInAndDeletedAtIsNull(Collection<UUID> ids);
 
     @Query("select distinct a.itemName from Asset a where a.deletedAt is null order by a.itemName")

@@ -56,11 +56,14 @@ public class AssetController {
             @RequestParam(required = false) Integer year,
             @RequestParam(required = false) Integer quarter,
             @RequestParam(required = false) java.util.List<String> itemNames,
+            @RequestParam(required = false) UUID officeId,
+            @RequestParam(required = false) Boolean noOffice,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size,
             @RequestParam(required = false) String sort) {
         AssetQuery query = new AssetQuery(keyword, assetCode, itemName, techMission, color, managerId, locationId,
-                expiryStatus, purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, year, quarter, itemNames);
+                expiryStatus, purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, year, quarter, itemNames,
+                officeId, Boolean.TRUE.equals(noOffice));
         return assetService.search(query, page, size, sort);
     }
 

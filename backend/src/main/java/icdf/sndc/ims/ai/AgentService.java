@@ -349,7 +349,8 @@ public class AgentService {
         if (year != null) desc.add("盤點期別 " + year + (quarter == null ? " 年" : "Q" + quarter));
         AssetQuery q = new AssetQuery(keyword, assetCode, itemName, techMission, color,
                 custodian == null ? null : custodian.id(), location == null ? null : location.id(),
-                expiry, purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, year, quarter, itemNames);
+                expiry, purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, year, quarter, itemNames,
+                null, false);
         AgentFilters filters = new AgentFilters(keyword, assetCode, itemName, techMission, color, location, custodian,
                 expiry, purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, year, quarter, itemNames);
         return new Resolved(q, filters, String.join("、", desc));

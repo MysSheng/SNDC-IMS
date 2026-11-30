@@ -31,7 +31,9 @@ public abstract class ApiTestSupport {
         jdbc.update("DELETE FROM asset_images");
         jdbc.update("DELETE FROM asset_periods");
         jdbc.update("DELETE FROM inventory_periods");
+        jdbc.update("DELETE FROM asset_office_logs");
         jdbc.update("DELETE FROM assets");
+        jdbc.update("DELETE FROM offices");
         jdbc.update("DELETE FROM managers");
         jdbc.update("DELETE FROM locations");
         jdbc.update("DELETE FROM users");
@@ -69,7 +71,7 @@ public abstract class ApiTestSupport {
         return v == null ? null : v.toString();
     }
 
-    /** 測試用的極簡 JSON 序列化（只支援字串、數字、布林、null 與清單），避免測試綁定特定 Jackson 版本。 */
+    /** 測試用的極簡 JSON 序列化（只支援字串、數字、布林、null、清單與巢狀 Map），避免測試綁定特定 Jackson 版本。 */
     protected static String toJson(Map<?, ?> map) {
         StringBuilder sb = new StringBuilder("{");
         for (Map.Entry<?, ?> e : map.entrySet()) {
@@ -87,6 +89,8 @@ public abstract class ApiTestSupport {
             sb.append("null");
         } else if (v instanceof Number || v instanceof Boolean) {
             sb.append(v);
+        } else if (v instanceof Map<?, ?> nested) {
+            sb.append(toJson(nested));
         } else if (v instanceof java.util.Collection<?> list) {
             sb.append('[');
             boolean first = true;

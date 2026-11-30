@@ -18,6 +18,9 @@ import icdf.sndc.ims.ui.assets.AssetFormScreen
 import icdf.sndc.ims.ui.assets.AssetFormViewModel
 import icdf.sndc.ims.ui.assets.AssetImportViewModel
 import icdf.sndc.ims.ui.assets.AssetListViewModel
+import icdf.sndc.ims.ui.assets.OfficeAssetsScreen
+import icdf.sndc.ims.ui.assets.OfficeAssetsViewModel
+import icdf.sndc.ims.ui.assets.OfficePick
 import icdf.sndc.ims.ui.assets.SmartOfficeScreen
 import icdf.sndc.ims.ui.auth.LoginScreen
 import icdf.sndc.ims.ui.auth.LoginViewModel
@@ -28,6 +31,7 @@ import icdf.sndc.ims.ui.home.PlaceholderScreen
 import icdf.sndc.ims.ui.navigation.FloorPlanScreen
 import icdf.sndc.ims.ui.navigation.LocationSelectScreen
 import icdf.sndc.ims.ui.navigation.NavLocation
+import icdf.sndc.ims.ui.navigation.OfficePickerScreen
 import icdf.sndc.ims.ui.common.tr
 
 private object Routes {
@@ -40,6 +44,12 @@ private object Routes {
     const val ASSET_DETAIL = "asset/{id}"
     const val ASSET_FORM = "asset-form?id={id}&year={year}&quarter={quarter}"
     const val GUIDE = "guide?location={location}"
+    const val OFFICE_PICKER = "office-picker/{siteId}?count={count}"
+    const val OFFICE_ASSETS = "office-assets/{siteId}/{floor}/{roomCode}?name={name}"
+
+    fun officePicker(siteId: String, count: Int) = "office-picker/$siteId?count=$count"
+    fun officeAssets(siteId: String, floor: String, roomCode: String, name: String) =
+        "office-assets/$siteId/$floor/$roomCode?name=${android.net.Uri.encode(name)}"
 
     fun guide(location: String?) = if (location == null) "guide" else "guide?location=${android.net.Uri.encode(location)}"
 
@@ -90,8 +100,17 @@ fun SndcNavHost(container: AppContainer) {
                 onLogout = { container.authRepository.logout() },
             )
         }
-        composable(Routes.SMART_OFFICE) {
+        composable(Routes.SMART_OFFICE) { entry ->
             val vm = viewModel { AssetListViewModel(container.assetRepository) }
+            // 從平面圖選好辦公室後回到這裡：把結果交給 ViewModel（存放辦公室對話框仍開著）
+            val picked by entry.savedStateHandle.getStateFlow<ArrayList<String>?>(OfficePick.RESULT_KEY, null)
+                .collectAsStateWithLifecycle()
+            LaunchedEffect(picked) {
+                OfficePick.fromList(picked)?.let {
+                    vm.setStoreOfficePick(it)
+                    entry.savedStateHandle.remove<ArrayList<String>>(OfficePick.RESULT_KEY)
+                }
+            }
             val agentVm = viewModel { AgentChatViewModel(container.agentRepository) }
             val importVm = viewModel { AssetImportViewModel(container.assetRepository) }
             SmartOfficeScreen(
@@ -103,6 +122,49 @@ fun SndcNavHost(container: AppContainer) {
                 // 新增時帶入清單目前選的盤點期別（若已選到季度）
                 onCreate = { nav.navigate(Routes.assetForm(year = vm.state.value.year, quarter = vm.state.value.quarter)) },
                 onEdit = { id -> nav.navigate(Routes.assetForm(id)) },
+                onPickOffice = { siteId, count -> nav.navigate(Routes.officePicker(siteId, count)) },
+            )
+        }
+        // 批次存放辦公室：在平面圖上選房間，結果經由上一頁的 SavedStateHandle 傳回
+        composable(
+            Routes.OFFICE_PICKER,
+            arguments = listOf(
+                navArgument("siteId") { type = NavType.StringType },
+                navArgument("count") { type = NavType.IntType; defaultValue = 0 },
+            ),
+        ) { entry ->
+            val location = NavLocation.fromId(entry.arguments?.getString("siteId")) ?: NavLocation.DATA_CENTER
+            OfficePickerScreen(
+                location = location,
+                count = entry.arguments?.getInt("count") ?: 0,
+                onBack = { nav.popBackStack() },
+                onPicked = { floor, room ->
+                    val pick = OfficePick(location.id, floor.label, room.id, room.name.take(100))
+                    nav.previousBackStackEntry?.savedStateHandle?.set(OfficePick.RESULT_KEY, pick.toList())
+                    nav.popBackStack()
+                },
+            )
+        }
+        composable(
+            Routes.OFFICE_ASSETS,
+            arguments = listOf(
+                navArgument("siteId") { type = NavType.StringType },
+                navArgument("floor") { type = NavType.StringType },
+                navArgument("roomCode") { type = NavType.StringType },
+                navArgument("name") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) { entry ->
+            val siteId = entry.arguments?.getString("siteId").orEmpty()
+            val floor = entry.arguments?.getString("floor").orEmpty()
+            val roomCode = entry.arguments?.getString("roomCode").orEmpty()
+            val name = entry.arguments?.getString("name")?.takeIf { it.isNotBlank() } ?: roomCode
+            val vm = viewModel { OfficeAssetsViewModel(container.assetRepository, siteId, floor, roomCode) }
+            OfficeAssetsScreen(
+                viewModel = vm,
+                floor = floor,
+                roomName = name,
+                onBack = { nav.popBackStack() },
+                onOpen = { id -> nav.navigate(Routes.assetDetail(id)) },
             )
         }
         composable(
@@ -165,8 +227,7 @@ fun SndcNavHost(container: AppContainer) {
                 location = location,
                 onBack = { nav.popBackStack() },
                 onViewAssets = { floor, room ->
-                    // TODO: 「查看資產」之後設計（例如列出此房間的資產）
-                    android.util.Log.d("FloorPlan", "onViewAssets ${location.id}/${floor.label}/${room.id}")
+                    nav.navigate(Routes.officeAssets(location.id, floor.label, room.id, room.name))
                 },
                 onNavigate = { floor, room ->
                     // TODO: 「導引」之後設計（例如室內導引前往此房間）
