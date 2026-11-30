@@ -151,6 +151,9 @@ public class AssetService {
         if (q.minQuantity() != null && q.minQuantity() < 1) {
             throw ApiException.invalidField("minQuantity", "minQuantity must be at least 1");
         }
+        if (q.officeId() != null && q.noOffice()) {
+            throw ApiException.invalidField("noOffice", "officeId and noOffice cannot be combined");
+        }
         PeriodService.validate(q.year(), q.quarter());
         AssetQuery normalized = new AssetQuery(
                 TextNormalizer.normalize(q.keyword()),
@@ -168,7 +171,9 @@ public class AssetService {
                 q.minQuantity(),
                 q.year(),
                 q.quarter(),
-                normalizeNames(q.itemNames()));
+                normalizeNames(q.itemNames()),
+                q.officeId(),
+                q.noOffice());
         return AssetSpecifications.matching(normalized, today(), EXPIRING_SOON_DAYS);
     }
 

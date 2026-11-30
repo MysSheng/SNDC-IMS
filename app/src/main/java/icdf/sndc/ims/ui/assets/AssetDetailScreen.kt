@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icdf.sndc.ims.ui.common.tr
+import icdf.sndc.ims.ui.navigation.label
 
 @Composable
 fun AssetDetailScreen(
@@ -61,6 +62,8 @@ fun AssetDetailScreen(
                 InfoRow(tr("所屬技術團", "Mission"), asset.techMission)
                 InfoRow(tr("購置日期", "Purchased"), AssetFormat.isoToDisplay(asset.purchaseDate))
                 InfoRow(tr("存放位置", "Location"), asset.location?.name)
+                // 存放辦公室：尚未存放時不顯示
+                asset.office?.let { InfoRow(tr("存放辦公室", "Office"), it.label()) }
                 InfoRow(tr("使用年限", "Useful life"), AssetFormat.years(asset.usefulLifeYears).let { if (it.isEmpty()) null else tr("$it 年", "$it years") })
                 InfoRow(tr("預計到期日", "Expires"), AssetFormat.isoToDisplay(asset.expectedExpiryDate).ifEmpty { null }?.let {
                     when (asset.expiryStatus) {

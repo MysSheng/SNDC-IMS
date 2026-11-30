@@ -33,6 +33,8 @@ interface AssetApi {
         @Query("year") year: Int?,
         @Query("quarter") quarter: Int?,
         @Query("itemNames") itemNames: List<String>?,
+        @Query("officeId") officeId: String?,
+        @Query("noOffice") noOffice: Boolean?,
         @Query("page") page: Int,
         @Query("size") size: Int,
         @Query("sort") sort: String = "itemName,asc",
@@ -75,6 +77,21 @@ interface AssetApi {
     /** 報銷核算 .xlsx；檔名固定為「報銷核算.xlsx」。 */
     @POST("assets/export/write-off")
     suspend fun exportWriteOff(@Body body: WriteOffExportRequestDto): Response<ResponseBody>
+
+    /** 批次設定存放辦公室；office 為 null 代表清除。 */
+    @PUT("assets/office")
+    suspend fun assignOffice(@Body body: AssignOfficeRequestDto): AssignOfficeResultDto
+
+    @GET("offices")
+    suspend fun offices(@Query("siteCode") siteCode: String? = null): List<OfficeDto>
+
+    /** 房間尚未建立辦公室（從未存放過資產）時回傳 404。 */
+    @GET("offices/lookup")
+    suspend fun lookupOffice(
+        @Query("siteCode") siteCode: String,
+        @Query("floor") floor: String,
+        @Query("roomCode") roomCode: String,
+    ): OfficeDto
 
     @GET("locations")
     suspend fun locations(): List<LocationDto>

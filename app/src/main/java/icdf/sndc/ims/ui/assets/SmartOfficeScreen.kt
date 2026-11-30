@@ -57,6 +57,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import icdf.sndc.ims.ui.common.LanguageToggle
 import icdf.sndc.ims.ui.common.tr
+import icdf.sndc.ims.data.remote.RefDto
+import icdf.sndc.ims.ui.navigation.label
+
+/** 存放辦公室篩選選單中「尚未存放」的代表值。 */
+private const val NO_OFFICE_ID = "__no_office__"
 
 private const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -70,6 +75,8 @@ fun SmartOfficeScreen(
     onOpen: (String) -> Unit,
     onCreate: () -> Unit,
     onEdit: (String) -> Unit,
+    /** 開啟平面圖選擇存放辦公室：地點 ID、已選資產筆數。 */
+    onPickOffice: (siteId: String, count: Int) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -171,7 +178,10 @@ fun SmartOfficeScreen(
             OutlinedButton(onClick = viewModel::refresh) { Text(tr("搜尋", "Search")) }
         }
 
-        val activeCount = listOf(state.location != null, state.custodian != null, state.expiry != ExpiryFilter.ALL).count { it }
+        val activeCount = listOf(
+            state.location != null, state.custodian != null, state.expiry != ExpiryFilter.ALL,
+            state.office != null || state.noOffice,
+        ).count { it }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { showFilters = !showFilters }) {
                 Text((if (showFilters) "▴ " else "▾ ") + tr("篩選條件", "Filters") + if (activeCount > 0) tr("（$activeCount）", " ($activeCount)") else "")
@@ -193,6 +203,7 @@ fun SmartOfficeScreen(
                 state = state,
                 onPickLocation = { filterPicker = "location" },
                 onPickCustodian = { filterPicker = "custodian" },
+                onPickOffice = { filterPicker = "office" },
                 onExpiry = viewModel::setExpiry,
             )
         }
@@ -215,6 +226,7 @@ fun SmartOfficeScreen(
                     Text(tr("已選 ${state.selected.size} 筆", "${state.selected.size} selected"), modifier = Modifier.weight(1f))
                     TextButton(onClick = viewModel::selectAllLoaded) { Text(tr("全選", "Select all")) }
                     TextButton(onClick = viewModel::clearSelection) { Text(tr("清除", "Clear")) }
+                    TextButton(onClick = viewModel::startStoreOffice) { Text(tr("存放辦公室", "Store in office")) }
                     Box {
                         var exportMenu by remember { mutableStateOf(false) }
                         Button(onClick = { exportMenu = true }, enabled = !state.exporting) {
@@ -299,6 +311,15 @@ fun SmartOfficeScreen(
 
     state.writeOff?.let { WriteOffDialog(it, viewModel) }
 
+    state.storeOffice?.let { draft ->
+        StoreOfficeDialog(
+            draft = draft,
+            selectedCount = state.selected.size,
+            viewModel = viewModel,
+            onPickOffice = { siteId -> onPickOffice(siteId, state.selected.size) },
+        )
+    }
+
     if (showImport) {
         AssetImportDialog(
             viewModel = importViewModel,
@@ -325,6 +346,21 @@ fun SmartOfficeScreen(
             onSelect = { viewModel.setLocation(it); filterPicker = null }, onDismiss = { filterPicker = null })
         "custodian" -> FilterPickerDialog(tr("依保管人篩選", "Filter by custodian"), state.custodianOptions, state.custodian,
             onSelect = { viewModel.setCustodian(it); filterPicker = null }, onDismiss = { filterPicker = null })
+        "office" -> {
+            // 第一項「全部」由 FilterPickerDialog 提供；第二項為「尚未存放」
+            val noOffice = RefDto(NO_OFFICE_ID, tr("尚未存放", "Not stored yet"))
+            FilterPickerDialog(
+                tr("依存放辦公室篩選", "Filter by office"),
+                listOf(noOffice) + state.officeOptions.map { RefDto(it.id, it.label()) },
+                if (state.noOffice) noOffice else state.office,
+                onSelect = {
+                    if (it?.id == NO_OFFICE_ID) viewModel.setOfficeFilter(null, noOffice = true)
+                    else viewModel.setOfficeFilter(it, noOffice = false)
+                    filterPicker = null
+                },
+                onDismiss = { filterPicker = null },
+            )
+        }
     }
 
     state.pendingDelete?.let { target ->
@@ -338,6 +374,7 @@ private fun FilterPanel(
     state: AssetListUiState,
     onPickLocation: () -> Unit,
     onPickCustodian: () -> Unit,
+    onPickOffice: () -> Unit,
     onExpiry: (ExpiryFilter) -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
@@ -349,6 +386,16 @@ private fun FilterPanel(
                 OutlinedButton(onClick = onPickCustodian, modifier = Modifier.weight(1f)) {
                     Text(tr("保管人：", "Custodian: ") + (state.custodian?.name ?: tr("全部", "All")), maxLines = 1)
                 }
+            }
+            OutlinedButton(onClick = onPickOffice, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    tr("存放辦公室：", "Office: ") + when {
+                        state.noOffice -> tr("尚未存放", "Not stored yet")
+                        state.office != null -> state.office.name
+                        else -> tr("全部", "All")
+                    },
+                    maxLines = 1,
+                )
             }
             Text(tr("使用年限", "Useful life"), style = MaterialTheme.typography.labelLarge)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -370,12 +417,15 @@ private fun ExpiryBadge(status: String?) {
     Text(text, color = color, style = MaterialTheme.typography.labelLarge)
 }
 
-/** 資產卡片；左上角的方框用來勾選要匯出的資產（點方框只勾選，點卡片其他地方才開啟）。 */
+/**
+ * 資產卡片；左上角的方框用來勾選要匯出的資產（點方框只勾選，點卡片其他地方才開啟）。
+ * checked 為 null 時不顯示方框（例如辦公室資產清單）。
+ */
 @Composable
-private fun AssetCard(asset: AssetDto, checked: Boolean, onCheckedChange: (Boolean) -> Unit, onClick: () -> Unit) {
+internal fun AssetCard(asset: AssetDto, checked: Boolean?, onCheckedChange: (Boolean) -> Unit, onClick: () -> Unit) {
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 0.dp, top = 4.dp, end = 12.dp, bottom = 12.dp)) {
-        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Row(Modifier.padding(start = if (checked == null) 12.dp else 0.dp, top = 4.dp, end = 12.dp, bottom = 12.dp)) {
+        if (checked != null) Checkbox(checked = checked, onCheckedChange = onCheckedChange)
         Column(Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(Modifier.fillMaxWidth()) {
                 Text(asset.itemName, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -389,6 +439,7 @@ private fun AssetCard(asset: AssetDto, checked: Boolean, onCheckedChange: (Boole
                 tr("保管人", "Custodian") + "：${asset.manager?.name ?: "—"}　" + tr("位置", "Location") + "：${asset.location?.name ?: "—"}",
                 style = MaterialTheme.typography.bodyMedium,
             )
+            asset.office?.let { Text(tr("存放辦公室：", "Office: ") + it.label(), style = MaterialTheme.typography.bodySmall) }
             if (!asset.color.isNullOrBlank()) Text(tr("顏色：${asset.color}", "Color: ${asset.color}"), style = MaterialTheme.typography.bodySmall)
             ExpiryBadge(asset.expiryStatus)
             if (asset.expectedExpiryDate != null) {

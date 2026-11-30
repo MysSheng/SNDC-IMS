@@ -4,6 +4,10 @@ import icdf.sndc.ims.data.remote.ApiResult
 import icdf.sndc.ims.data.remote.AssetApi
 import icdf.sndc.ims.data.remote.AssetDto
 import icdf.sndc.ims.data.remote.AssetRequestDto
+import icdf.sndc.ims.data.remote.AssignOfficeRequestDto
+import icdf.sndc.ims.data.remote.AssignOfficeResultDto
+import icdf.sndc.ims.data.remote.OfficeDto
+import icdf.sndc.ims.data.remote.OfficeTargetDto
 import icdf.sndc.ims.data.remote.CreateLocationRequest
 import icdf.sndc.ims.data.remote.CreateManagerRequest
 import icdf.sndc.ims.data.remote.ExportRequestDto
@@ -49,6 +53,10 @@ class AssetRepository(private val api: AssetApi, private val json: Json) {
         val quarter: Int? = null,
         /** 名稱完全符合其中任一個（由小管家設定）。 */
         val itemNames: List<String>? = null,
+        /** 存放辦公室。 */
+        val officeId: String? = null,
+        /** true：只列出尚未存放到辦公室的資產（與 officeId 互斥）。 */
+        val noOffice: Boolean = false,
     )
 
     /** 匯出的檔案（尚未存到手機）。 */
@@ -73,6 +81,8 @@ class AssetRepository(private val api: AssetApi, private val json: Json) {
                 year = filters.year,
                 quarter = filters.quarter?.takeIf { filters.year != null },
                 itemNames = filters.itemNames?.takeIf { it.isNotEmpty() },
+                officeId = filters.officeId,
+                noOffice = if (filters.noOffice && filters.officeId == null) true else null,
                 page = page,
                 size = size,
             )
@@ -86,6 +96,17 @@ class AssetRepository(private val api: AssetApi, private val json: Json) {
         safeApiCall(json) { api.update(id, body) }
 
     suspend fun delete(id: String): ApiResult<Unit> = safeApiCall(json) { api.delete(id) }
+
+    /** 批次存放到辦公室；office 為 null 代表清除存放辦公室。 */
+    suspend fun assignOffice(ids: List<String>, office: OfficeTargetDto?): ApiResult<AssignOfficeResultDto> =
+        safeApiCall(json) { api.assignOffice(AssignOfficeRequestDto(ids, office)) }
+
+    suspend fun listOffices(siteCode: String? = null): ApiResult<List<OfficeDto>> =
+        safeApiCall(json) { api.offices(siteCode) }
+
+    /** 房間沒有辦公室資料時回傳 Failure（AppError.Validation，code = NOT_FOUND）。 */
+    suspend fun lookupOffice(siteCode: String, floor: String, roomCode: String): ApiResult<OfficeDto> =
+        safeApiCall(json) { api.lookupOffice(siteCode, floor, roomCode) }
 
     suspend fun locations(): ApiResult<List<LocationDto>> = safeApiCall(json) { api.locations() }
 

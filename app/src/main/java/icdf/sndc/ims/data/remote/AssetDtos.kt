@@ -20,6 +20,8 @@ data class AssetDto(
     /** EXPIRED／EXPIRING_SOON／VALID；缺少購置日期或年限時為 null。 */
     val expiryStatus: String? = null,
     val location: RefDto? = null,
+    /** 存放辦公室（智慧導航平面圖上的房間）；尚未存放時為 null。 */
+    val office: OfficeRefDto? = null,
     /** 規格及摘要。 */
     val specification: String? = null,
     /** 購置類型／經費來源。 */
@@ -133,4 +135,42 @@ data class WriteOffExportRequestDto(
      * （kotlinx.serialization 預設不送出等於預設值的欄位）。
      */
     val saveRemarks: Boolean,
+)
+
+/** 資產上的存放辦公室；siteCode 對應 NavLocation.id，floor 為「1F」，roomCode 為平面圖的房間 id。 */
+@Serializable
+data class OfficeRefDto(
+    val id: String,
+    val siteCode: String,
+    val floor: String,
+    val roomCode: String,
+    /** 房間名稱（例如「辦公室 R03」）；可能為 null。 */
+    val name: String? = null,
+)
+
+/** GET /offices 與 /offices/lookup；assetCount 為目前存放的資產筆數。 */
+@Serializable
+data class OfficeDto(
+    val id: String,
+    val siteCode: String,
+    val floor: String,
+    val roomCode: String,
+    val name: String? = null,
+    val assetCount: Long = 0,
+)
+
+@Serializable
+data class OfficeTargetDto(val siteCode: String, val floor: String, val roomCode: String, val roomName: String? = null)
+
+/** office 為 null 代表清除（null 不會送出，後端視為未提供＝清除）。 */
+@Serializable
+data class AssignOfficeRequestDto(val assetIds: List<String>, val office: OfficeTargetDto?)
+
+/** updated：實際變更筆數；moved：其中從其他辦公室移入的筆數；unchanged：原本就在該辦公室；skipped：找不到或已刪除。 */
+@Serializable
+data class AssignOfficeResultDto(
+    val updated: Int = 0,
+    val moved: Int = 0,
+    val unchanged: Int = 0,
+    val skipped: List<String> = emptyList(),
 )

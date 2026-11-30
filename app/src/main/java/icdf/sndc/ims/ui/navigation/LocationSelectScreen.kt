@@ -22,27 +22,6 @@ import androidx.compose.ui.unit.dp
 import icdf.sndc.ims.ui.common.LanguageToggle
 import icdf.sndc.ims.ui.common.tr
 
-// TODO: 確認科技部的正式英文名稱（使用者原文為 "Ministry of ..."）
-private const val MINISTRY_EN = "Ministry of Communications and Information Technology"
-
-/**
- * 智慧導航可選的地點。[id] 用於導航路由；[hasFloorPlan] 為 true 才有平面圖（目前只有資料中心的 1F／2F）。
- */
-enum class NavLocation(val id: String, val zh: String, val en: String, val hasFloorPlan: Boolean) {
-    TTM("ttm", "團部（TTM）", "Taiwan Technical Mission (TTM)", false),
-    DATA_CENTER("data-center", "資料中心", "Data Center", true),
-    ICT_CENTER("ict-center", "ICT中心", "ICT Center", false),
-    MINISTRY("ministry", "科技部", MINISTRY_EN, false),
-    PMO("pmo", "PMO辦公室", "PMO Office", false);
-
-    /** 依目前介面語言顯示的名稱。 */
-    val displayName: String get() = tr(zh, en)
-
-    companion object {
-        fun fromId(id: String?): NavLocation? = entries.firstOrNull { it.id == id }
-    }
-}
-
 /** 智慧導航系統第一頁：選擇地點，有平面圖的地點才進入平面圖畫面。 */
 @Composable
 fun LocationSelectScreen(onBack: () -> Unit, onOpenFloorPlan: (NavLocation) -> Unit) {

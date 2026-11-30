@@ -117,6 +117,7 @@ Token 為 HS256 JWT，有效期限由 `JWT_EXPIRATION` 設定（預設 12 小時
   "expectedExpiryDate": "2029-01-15",
   "expiryStatus": "VALID",
   "location": { "id": "uuid", "name": "第一辦公室" },
+  "office": { "id": "uuid", "siteCode": "data-center", "floor": "1F", "roomCode": "R03", "name": "辦公室 R03" },
   "specification": "HP LaserJet Pro M404dw",
   "acquisitionType": "當地採購",
   "unit": "臺",
@@ -130,6 +131,8 @@ Token 為 HS256 JWT，有效期限由 `JWT_EXPIRATION` 設定（預設 12 小時
   "updatedAt": "2026-11-15T08:00:00Z"
 }
 ```
+
+`office` 為存放辦公室（智慧導航平面圖上的房間），尚未存放時為 `null`；只能用 `PUT /assets/office` 修改，`POST`／`PUT /assets/{id}`、匯入與 AI 助理都不會變更它。
 
 `expectedExpiryDate` 的計算方式是購置日期加上使用年限（換算成月數）。
 
@@ -160,6 +163,8 @@ Token 為 HS256 JWT，有效期限由 `JWT_EXPIRATION` 設定（預設 12 小時
 | purchasedFrom, purchasedTo | 購置日期範圍（含頭尾），`YYYY-MM-DD` |
 | minQuantity | 數量 ≥ 此值 |
 | managerId, locationId | UUID |
+| officeId | 存放辦公室 UUID |
+| noOffice | `true`：只列出尚未存放到任何辦公室的資產；與 `officeId` 同時使用時回 `400` |
 | page | 從 0 開始，預設 0 |
 | size | 1–100，預設 20 |
 | sort | `欄位,asc\|desc`；可用欄位：`itemName`、`assetCode`、`quantity`、`purchaseDate`、`expectedExpiryDate`、`createdAt`、`updatedAt`。預設 `itemName,asc` |
@@ -177,6 +182,44 @@ Token 為 HS256 JWT，有效期限由 `JWT_EXPIRATION` 設定（預設 12 小時
 
 ### `DELETE /assets/{id}` → `204`
 Soft Delete：設定 `deleted_at`，資料仍保留在資料庫中。
+
+## 存放辦公室
+
+### `PUT /assets/office` → `200`
+批次設定資產的存放辦公室，整批在同一個交易中處理。
+```json
+{
+  "assetIds": ["uuid", "uuid"],
+  "office": { "siteCode": "data-center", "floor": "1F", "roomCode": "R03", "roomName": "辦公室 R03" }
+}
+```
+| 欄位 | 規則 |
+|---|---|
+| assetIds | 1–1000 個 UUID；重複的只處理一次 |
+| office | `null` 代表清除存放辦公室 |
+| office.siteCode | 目前只接受 `data-center`（App 的 `NavLocation.DATA_CENTER.id`） |
+| office.floor | `^[0-9]{1,2}F$`，例如 `1F` |
+| office.roomCode | `^[A-Za-z0-9_-]{1,50}$`（平面圖 SVG 的 `data-room`） |
+| office.roomName | 選填，≤ 100；與目前名稱不同時更新辦公室名稱 |
+
+辦公室（site + floor + roomCode）不存在時自動建立。欄位錯誤回 `400 VALIDATION_ERROR`，`details[0].field` 例如 `office.siteCode`。
+```json
+{ "updated": 2, "moved": 1, "unchanged": 0, "skipped": ["uuid"] }
+```
+- `updated`：辦公室實際有變更的筆數；每筆寫一列 `asset_office_logs`（from／to 辦公室、`changed_by` = 登入帳號、時間）。
+- `moved`：`updated` 之中原本在另一間辦公室的筆數。
+- `unchanged`：原本就在目標辦公室（清除時：本來就沒有）的筆數，不寫紀錄。
+- `skipped`：不存在或已刪除的 ID。
+
+### `GET /offices` → `200`
+選填 `siteCode`。依地點、樓層、房間代碼排序：
+```json
+[ { "id": "uuid", "siteCode": "data-center", "floor": "1F", "roomCode": "R03", "name": "辦公室 R03", "assetCount": 12 } ]
+```
+`assetCount` 為目前存放的未刪除資產筆數。
+
+### `GET /offices/lookup?siteCode=&floor=&roomCode=` → `200`
+回傳同上的單一物件；該房間還沒有辦公室資料列（從未存放過資產）時回 `404`，參數格式錯誤時回 `400`。
 
 ## 盤點期別
 

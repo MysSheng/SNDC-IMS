@@ -3,6 +3,7 @@ package icdf.sndc.ims.asset;
 import icdf.sndc.ims.common.BaseEntity;
 import icdf.sndc.ims.location.Location;
 import icdf.sndc.ims.manager.Manager;
+import icdf.sndc.ims.office.Office;
 import icdf.sndc.ims.period.InventoryPeriod;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -52,6 +53,11 @@ public class Asset extends BaseEntity {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "location_id")
     private Location location;
+
+    /** 存放辦公室（智慧導航平面圖上的房間）；只由 PUT /assets/office 修改，表單與匯入不會變更。 */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "office_id")
+    private Office office;
 
     /** 預計到期日：由 Service 在每次儲存時依購置日期與使用年限重新計算，不由 API 直接寫入。 */
     @Column(name = "expected_expiry_date")
@@ -134,6 +140,7 @@ public class Asset extends BaseEntity {
     public LocalDate getPurchaseDate() { return purchaseDate; }
     public BigDecimal getUsefulLifeYears() { return usefulLifeYears; }
     public Location getLocation() { return location; }
+    public Office getOffice() { return office; }
     public LocalDate getExpectedExpiryDate() { return expectedExpiryDate; }
     public String getColor() { return color; }
     public String getSpecification() { return specification; }
@@ -152,6 +159,7 @@ public class Asset extends BaseEntity {
     void setPurchaseDate(LocalDate purchaseDate) { this.purchaseDate = purchaseDate; }
     void setUsefulLifeYears(BigDecimal usefulLifeYears) { this.usefulLifeYears = usefulLifeYears; }
     void setLocation(Location location) { this.location = location; }
+    void setOffice(Office office) { this.office = office; }
     void setExpectedExpiryDate(LocalDate expectedExpiryDate) { this.expectedExpiryDate = expectedExpiryDate; }
     void setColor(String color) { this.color = color; }
     void setSpecification(String specification) { this.specification = specification; }
