@@ -5,7 +5,7 @@
 **中文** | [English](#english)
 
 索馬利蘭外交替代役團部內部使用的資產管理系統（約 15 人）。
-完整需求見 [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md)（v1.6）。App 介面可切換中文／英文（登入頁、首頁右上角的「中文 | EN」）。
+完整需求見 [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md)（v1.7）。App 介面可切換中文／英文（登入頁、首頁右上角的「中文 | EN」）。
 
 **部署方式：本機架設（零成本）。** Server、PostgreSQL 與照片都在團部的一台 Windows 電腦上，以 Windows 服務在背景執行。手機透過 Tailscale 私有網路以 HTTPS 連線，在團部內外都能使用。Server 程式結束或電腦重開機，資料都不會遺失（資料存在 PostgreSQL 的磁碟檔案中）。
 
@@ -20,6 +20,7 @@ SNDC_IMS/
 │   │   ├── period/      盤點期別（年度＋季度）
 │   │   ├── location/    存放位置
 │   │   ├── manager/     資產保管人
+│   │   ├── office/      存放辦公室（平面圖上的房間）與存放紀錄
 │   │   ├── ai/          AI 助理（Groq）：自然語言 → 驗證 → 查詢／待確認動作
 │   │   ├── auth/        註冊、登入、登入失敗次數限制
 │   │   ├── security/    Spring Security、JWT
@@ -31,10 +32,13 @@ SNDC_IMS/
 │   ├── src/main/resources/db/migration/   Flyway migration
 │   ├── .env.example     環境變數範本
 │   └── docker-compose.yml  本機 PostgreSQL（可選）
-└── docs/
-    ├── PROJECT_SPEC.md  規格書
-    └── API.md           REST API 文件
+├── docs/
+│   ├── PROJECT_SPEC.md  規格書
+│   └── API.md           REST API 文件
+└── maps/                平面圖、格子地圖、導航規格（內部資料，不在 Git 中）
 ```
+
+Android 的智慧導航程式在 `app/src/main/java/icdf/sndc/ims/ui/navigation/`：平面圖畫面在資料夾根目錄，`routing/`（純 Kotlin 路徑規劃）、`session/`（導航狀態）、`ui/`（導航畫面）。
 
 Android 專案維持在根目錄，避免影響 Android Studio 既有設定；`backend/` 是獨立的 Gradle build，需另外開啟或在終端機執行。
 
@@ -109,7 +113,12 @@ Copy-Item .env.example .env   # 再編輯 .env 填入密碼
    sndc.debugApiBaseUrl=http://10.0.2.2:8080/api/v1/
    sndc.releaseApiBaseUrl=https://<電腦名稱>.<tailnet>.ts.net/api/v1/
    ```
-5. 智慧導航的平面圖不在 Git 裡：把 `maps/1F/floor_1F.svg`、`maps/2F/floor_2F.svg` 複製到 `app/src/main/assets/maps/`（檔名不變）。缺檔時 App 不會當掉，只會顯示「找不到平面圖檔案」。
+5. 智慧導航的地圖檔不在 Git 裡，需從團部取得 `maps/` 資料夾，再把以下檔案複製到 `app/src/main/assets/maps/`（檔名不變）：
+   - `maps/1F/floor_1F.svg`、`maps/2F/floor_2F.svg`：平面圖。
+   - `maps/1F/floor_1F_grid.txt`、`maps/2F/floor_2F_grid.txt`：路徑規劃用的格子地圖（人工校正過，是唯一真實來源）。
+   - `maps/rooms_nav.json`：房間 id → 門格對照表。
+
+   **之後修改了格子檔或對照表，都要再複製一次才會生效。** 缺檔時 App 不會當掉，只會顯示「找不到平面圖檔案」或「找不到室內地圖檔案」。
 
 App 的行為：
 - 會記住上次登入的使用者名稱，但**不保存 PIN，也不保存 Token**。App 關閉後要重新輸入 PIN。
@@ -140,10 +149,10 @@ cd backend
 ```
 
 - 測試使用 H2 記憶體資料庫，**不需要** PostgreSQL。
-- 測試範圍：註冊／登入（通行碼、PIN 確認、前導零、PIN 雜湊、錯誤 PIN、登入失敗鎖定、未登入回傳 401）、資產 CRUD、Soft Delete、`asset_code` 重複、`quantity` 驗證、日期格式、分頁與排序白名單、位置／保管人建立、必填欄位、購置年份、到期日計算、文字正規化、盤點期別篩選、Excel／CSV 匯入（預覽、確認、錯誤、Big5）、勾選匯出、AI 助理、健康檢查。
+- 測試範圍：註冊／登入（通行碼、PIN 確認、前導零、PIN 雜湊、錯誤 PIN、登入失敗鎖定、未登入回傳 401）、資產 CRUD、Soft Delete、`asset_code` 重複、`quantity` 驗證、日期格式、分頁與排序白名單、位置／保管人建立、必填欄位、購置年份、到期日計算、文字正規化、盤點期別篩選、Excel／CSV 匯入（預覽、確認、錯誤、Big5）、勾選匯出、存放辦公室（批次存放、移動、清除、紀錄、篩選）、AI 助理、健康檢查。
 - 匯入測試的 Excel 由程式產生，不使用真實清單。
 - 報告：`backend/build/reports/tests/test/index.html`
-- Android 單元測試：在專案根目錄執行 `.\gradlew.bat :app:testDebugUnitTest`
+- Android 單元測試：在專案根目錄執行 `.\gradlew.bat :app:testDebugUnitTest`。包含室內導航的路徑規劃測試：大門到每間辦公室都有路徑、不斜切牆角、偏離 3／4 格的重算邊界、兩座樓梯都可上下樓、門格對照表與格子檔一致。使用實際地圖的測試在 `app/src/main/assets/maps/` 缺檔時會自動略過。
 
 ## 開發進度
 
@@ -156,6 +165,7 @@ cd backend
 | 4 AI Agent（Groq） | ✅ 完成（本機測試通過） |
 | 5 Polish & Testing | ⏳ 未開始 |
 | 6 Deployment（本機架設） | ⏳ 未開始 |
+| 7 智慧導航 | 🔧 平面圖、存放辦公室、室內路徑規劃與導航畫面完成；定位模組尚未整合 |
 
 ### Phase 1 已完成
 
@@ -192,7 +202,7 @@ cd backend
 - 在智慧辦公室管理系統畫面點右下角的「小管家」頭像，即可用自然語言查詢、統計、找重複品項，以及修改或刪除資產（可批次）。
 - 修改與刪除會先跳出確認視窗，列出所有受影響的資產，按「確認」後才執行。新增資產仍須手動。
 - 查詢結果可按「在清單中顯示」，把同樣的條件套用到主清單。
-- 資產詳情頁新增「導引」按鈕，是室內導引的預留入口，目前顯示功能尚未開放。
+- 資產詳情頁新增「導引」按鈕（v1.7 起可實際導航，見下方）。
 - 設定方式：在 `backend/.env` 填入 `GROQ_API_KEY`（到 <https://console.groq.com/keys> 建立）。沒有設定也不影響其他功能。
 
 ### v1.6 已完成（程式碼）：主管 Excel 匯入匯出、盤點期別、中英切換
@@ -204,11 +214,28 @@ cd backend
 - 介面中文／EN 切換。
 - 財產清單含保管人姓名：`.gitignore` 排除 `*.xlsx`、`*.xls`、`*.csv`，**不要提交到 GitHub**。
 
+### v1.7 已完成（程式碼）：存放辦公室、智慧導航
+
+- **平面圖**：首頁「智慧導航系統」→ 選地點（目前只有「資料中心」有平面圖）→ 1F／2F 平面圖，可雙指縮放、拖曳、切換樓層。點選房間後，下方面板有「查看資產」「導引」兩個按鈕。平面圖由 `maps/` 中的 `generate_floor_*.py` 產生 SVG。
+- **存放辦公室**（Flyway `V5__asset_offices.sql`）：
+  - 在智慧辦公室清單勾選資產 →「存放辦公室」→ 在平面圖上點選辦公室；已在其他辦公室的資產會先列出並確認是否移動。也可清除存放辦公室。
+  - 清單可依存放辦公室篩選，或只列出尚未存放的資產；資產詳情會顯示存放辦公室。
+  - 辦公室以 `site|floor|room id` 識別，**房間 id 不可更改**（平面圖、門格對照表與資料庫共用）。
+  - 每次存放、移動、清除都寫入 `asset_office_logs`（誰、何時、從哪間到哪間）。
+- **室內導航**（App 端，詳細規格見規格書第 8.7 節）：
+  - 路徑規劃以人工校正的格子地圖為準（一格 54.8 cm，原點在左上）：Dijkstra 8 方向、不斜切牆角、轉彎與貼牆懲罰、樓梯加權，兩座樓梯都可使用。
+  - 一律從 1F 大門出發，終點為目標辦公室的門外一格；偏離路線超過 3 格自動重算，走過的路線自動縮短，距離終點 1 格內顯示「已抵達」。
+  - 畫面比照 Google 導航：北朝上、鏡頭跟隨（手動拖曳後可「回到目前位置」）、藍色路線、上方綠色指示列（例如「右轉，進入走廊」「上樓至 2F」）、下方顯示預估時間與剩餘距離。
+  - 入口：平面圖點選辦公室後按「導引」；或資產詳情的「導引」（資產尚未存放時提示「此資產尚未存放辦公室」）。
+  - 定位模組尚未整合：debug 版在地圖上有 4 個方向按鈕，每按一次移動一格，用來模擬走動。
+
 ### 尚未完成（依規格排在後續 Phase）
 
 - App 的重複品項畫面（目前可透過小管家查詢）。App 尚未提供購置日期範圍和數量下限的篩選畫面（後端已支援）。
 - 照片上傳 API 與 Storage Provider（Phase 3）。
-- AssetHistory／AuditLogs：第一版目前只有 `created_at`、`updated_at`、`deleted_at`，完整歷史紀錄列為後續項目。
+- AssetHistory／AuditLogs：存放辦公室的變更已有紀錄（`asset_office_logs`）；其他欄位目前只有 `created_at`、`updated_at`、`deleted_at`，完整歷史紀錄列為後續項目。
+- 室內定位模組：尚未整合，release 版目前沒有位置來源（debug 版以方向按鈕模擬）。
+- 室內導航尚不支援從目前所在房間出發（固定從 1F 大門）。
 
 ## Assumptions / Pending Decisions
 
@@ -239,6 +266,8 @@ cd backend
 | Token 有效期限 | 12 小時 | `JWT_EXPIRATION` |
 | 位置清單由誰維護 | API 開放所有已登入使用者；實際管理流程待團部決定 | — |
 | 部署 | 本機架設 + Tailscale（已定案）；由哪台電腦擔任 Server、Tailscale 帳號擁有者、備份位置尚待決定 | Phase 6 |
+| 樓梯水平長度 | 依平面圖估計（室內樓梯 9 格、室外逃生梯 10 格），跨樓層成本 = 長度 × 2 + 10，兩座樓梯同一公式；待實測 | `NavConfig` |
+| 導航指示門檻 | 同方向且相距 5 格內的轉折合併；距終點或樓梯 2 格內的轉折不提示；下一個轉彎超過 15 m 時先顯示「直行」 | `NavConfig`、`NavigationSession` |
 
 ---
 
@@ -249,7 +278,7 @@ cd backend
 [中文](#chinese) | **English**
 
 An asset management system used internally by the Taiwan Diplomatic Alternative Service headquarters (團部) in Somaliland, for about 15 users.
-Full requirements are in [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) (v1.6, written in Chinese); the REST API is in [`docs/API.md`](docs/API.md). The app UI can be switched between Chinese and English (the "中文 | EN" toggle at the top right of the login and home screens).
+Full requirements are in [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) (v1.7, written in Chinese); the REST API is in [`docs/API.md`](docs/API.md). The app UI can be switched between Chinese and English (the "中文 | EN" toggle at the top right of the login and home screens).
 
 **Deployment: self-hosted at zero cost.** The server, PostgreSQL and photos all live on one Windows computer in the department and run as Windows services. Phones connect over HTTPS through a private Tailscale network, both inside and outside the office. Data survives a server crash or a reboot because it is stored in PostgreSQL's files on disk.
 
@@ -264,6 +293,7 @@ SNDC_IMS/
 │   │   ├── period/      inventory periods (year + quarter)
 │   │   ├── location/    storage locations
 │   │   ├── manager/     asset custodians
+│   │   ├── office/      storage offices (rooms on the floor plan) and their move log
 │   │   ├── ai/          AI assistant (Groq): natural language → validation → query / pending action
 │   │   ├── auth/        registration, login, failed-login limit
 │   │   ├── security/    Spring Security, JWT
@@ -275,10 +305,13 @@ SNDC_IMS/
 │   ├── src/main/resources/db/migration/   Flyway migrations
 │   ├── .env.example     environment variable template
 │   └── docker-compose.yml  local PostgreSQL (optional)
-└── docs/
-    ├── PROJECT_SPEC.md  specification (Chinese)
-    └── API.md           REST API reference (Chinese)
+├── docs/
+│   ├── PROJECT_SPEC.md  specification (Chinese)
+│   └── API.md           REST API reference (Chinese)
+└── maps/                floor plans, grid maps, navigation spec (internal data, not in Git)
 ```
+
+The Android Smart Navigation code is in `app/src/main/java/icdf/sndc/ims/ui/navigation/`: the floor plan screens at the top level, plus `routing/` (pure-Kotlin path planning), `session/` (navigation state) and `ui/` (navigation screen).
 
 The Android project stays at the repository root so Android Studio's existing setup keeps working. `backend/` is a separate Gradle build; open it separately or run it from a terminal.
 
@@ -355,7 +388,12 @@ By default the backend only listens on `127.0.0.1`, so other devices on the LAN 
    sndc.debugApiBaseUrl=http://10.0.2.2:8080/api/v1/
    sndc.releaseApiBaseUrl=https://<computer-name>.<tailnet>.ts.net/api/v1/
    ```
-5. The Smart Navigation floor plans are not in Git: copy `maps/1F/floor_1F.svg` and `maps/2F/floor_2F.svg` to `app/src/main/assets/maps/` (same file names). If they are missing the app does not crash; it shows "Floor plan file not found".
+5. The Smart Navigation map files are not in Git. Get the `maps/` folder from the department, then copy these files to `app/src/main/assets/maps/` (same file names):
+   - `maps/1F/floor_1F.svg`, `maps/2F/floor_2F.svg`: floor plans.
+   - `maps/1F/floor_1F_grid.txt`, `maps/2F/floor_2F_grid.txt`: grid maps for path planning (hand-corrected; they are the source of truth).
+   - `maps/rooms_nav.json`: room id → door cells.
+
+   **Copy them again every time you edit a grid file or the door table.** If they are missing the app does not crash; it shows "Floor plan file not found" or "Indoor map files not found".
 
 App behavior:
 - It remembers the last username but **does not store the PIN or the token**. After the app is closed, the PIN must be entered again.
@@ -386,10 +424,10 @@ cd backend
 ```
 
 - Tests use an in-memory H2 database; PostgreSQL is **not** needed.
-- Coverage: registration and login (access code, PIN confirmation, leading zeros, PIN hashing, wrong PIN, lockout after failed logins, 401 when not logged in), asset CRUD, soft delete, duplicate `asset_code`, `quantity` validation, date format, paging and sort whitelist, creating locations and custodians, required fields, purchase year, expiry calculation, text normalization, inventory period filters, Excel/CSV import (preview, confirm, errors, Big5), export of selected assets, the AI assistant, and the health check.
+- Coverage: registration and login (access code, PIN confirmation, leading zeros, PIN hashing, wrong PIN, lockout after failed logins, 401 when not logged in), asset CRUD, soft delete, duplicate `asset_code`, `quantity` validation, date format, paging and sort whitelist, creating locations and custodians, required fields, purchase year, expiry calculation, text normalization, inventory period filters, Excel/CSV import (preview, confirm, errors, Big5), export of selected assets, storage offices (batch store, move, clear, log, filters), the AI assistant, and the health check.
 - Import tests generate their own Excel files; no real asset list is used.
 - Report: `backend/build/reports/tests/test/index.html`
-- Android unit tests: run `.\gradlew.bat :app:testDebugUnitTest` from the repository root.
+- Android unit tests: run `.\gradlew.bat :app:testDebugUnitTest` from the repository root. They include the indoor path-planning tests: a route from the main gate to every office, no corner cutting, the 3/4-cell reroute boundary, both stairs usable up and down, and the door table matching the grid files. Tests that use the real maps are skipped when `app/src/main/assets/maps/` is missing.
 
 ## Progress
 
@@ -402,6 +440,7 @@ cd backend
 | 4 AI agent (Groq) | ✅ Done (tested locally) |
 | 5 Polish and testing | ⏳ Not started |
 | 6 Deployment (self-hosted) | ⏳ Not started |
+| 7 Smart Navigation | 🔧 Floor plans, storage offices, indoor path planning and navigation screen done; positioning module not integrated yet |
 
 ### Features
 
@@ -414,7 +453,14 @@ cd backend
   - **Export**: tick the box at the top left of asset cards, then tap "Export" and choose either the asset list in the supervisor's layout (one sheet named after the inventory period, e.g. `2026Q3`, with one block and subtotal per custodian) or the **write-off list** (報銷核算). For the write-off list, the app checks the remarks first and lets you fill the same disposal reason for all items or edit them one by one; the file is always named `報銷核算.xlsx`, whatever the UI language.
   - All data is written to PostgreSQL through the backend API; the app stores no asset data.
 - **AI assistant**: tap the mascot at the bottom right to search, count, find duplicates, or edit and delete assets (in bulk) in natural language. Edits and deletions open a confirmation dialog listing every affected asset; nothing changes until you confirm. New assets must still be created manually.
-- **Indoor guidance**: the "Guide me" button on the asset details screen is a placeholder for the indoor navigation module.
+- **Storage offices** (Flyway `V5__asset_offices.sql`): tick assets in the Smart Office list → "Store in office" → tap an office on the floor plan. Assets already in another office are listed for confirmation before they move; you can also clear the office. The list can be filtered by office or by "not stored yet", and asset details show the office. Offices are identified by `site|floor|room id`; **room ids must never change** (the floor plan, the door table and the database share them). Every store, move and clear is written to `asset_office_logs`.
+- **Smart Navigation**: Home → "Smart Navigation" → pick a location (only the Data Center has floor plans for now) → zoomable 1F/2F floor plans. Tap a room to "View assets" or "Navigate". The floor plans are SVGs generated by `generate_floor_*.py` in `maps/`.
+- **Indoor navigation** (in the app; details in section 8.7 of the spec):
+  - Path planning uses the hand-corrected grid maps (one cell = 54.8 cm, origin at the top left): 8-direction Dijkstra without corner cutting, turn and wall penalties, weighted stairs; both staircases can be used.
+  - Navigation always starts at the 1F main gate and ends at the cell just outside the office door. Being more than 3 cells off the route triggers a reroute, the walked part of the route disappears, and "You have arrived" shows within 1 cell of the destination.
+  - Google-Maps-style screen: north up, camera follows you ("Re-center" after you pan), blue route line, green instruction bar on top (e.g. "Turn right, into the corridor", "Go upstairs to 2F"), time and distance left at the bottom.
+  - Entry points: tap an office on the floor plan → "Navigate", or "Guide me" on asset details (which says so if the asset is not stored in an office yet).
+  - The positioning module is not integrated yet: debug builds show 4 direction buttons on the map that move you one cell at a time.
 
 Asset fields follow the supervisor's asset list (Flyway `V4__excel_import_and_periods.sql`). **V4 clears assets, photos, custodians and locations (test data) and keeps user accounts.**
 
@@ -422,7 +468,9 @@ Asset fields follow the supervisor's asset list (Flyway `V4__excel_import_and_pe
 
 - Photo upload API and storage provider.
 - A duplicate-items screen in the app (available through the AI assistant), and app filters for purchase date range and minimum quantity (the backend supports them).
-- AssetHistory / AuditLogs: only `created_at`, `updated_at` and `deleted_at` for now.
+- AssetHistory / AuditLogs: storage office changes are logged (`asset_office_logs`); other fields only have `created_at`, `updated_at` and `deleted_at` for now.
+- Indoor positioning module: not integrated; release builds have no position source yet (debug builds simulate it with direction buttons).
+- Indoor navigation cannot start from your current room yet (it always starts at the 1F main gate).
 - English text from the backend (AI replies, import error details).
 
 ## Privacy
@@ -456,3 +504,5 @@ These are **provisional defaults** chosen to keep development moving. They have 
 | Token storage | The app keeps the token in memory only; no refresh token | `SessionManager` |
 | Token lifetime | 12 hours | `JWT_EXPIRATION` |
 | Deployment | Self-hosted + Tailscale (decided); which computer is the server, who owns the Tailscale account and where backups go are still open | Phase 6 |
+| Stair horizontal length | Estimated from the floor plans (indoor 9 cells, outdoor exit stair 10 cells); crossing cost = length × 2 + 10 for both stairs; to be measured | `NavConfig` |
+| Navigation instruction thresholds | Same-side turns within 5 cells are merged; turns within 2 cells of the destination or stairs are not announced; "Go straight" is shown first when the next turn is more than 15 m away | `NavConfig`, `NavigationSession` |
