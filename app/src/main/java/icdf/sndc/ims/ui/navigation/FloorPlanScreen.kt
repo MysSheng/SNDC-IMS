@@ -31,7 +31,7 @@ import icdf.sndc.ims.ui.common.tr
  *
  * 平面圖本體（縮放、平移、樓層切換）見 [FloorPlanView]。
  *
- * 點選房間後由下方彈出面板，提供「查看資產」與「導引」兩個按鈕；按鈕的實際功能之後再設計。
+ * 點選房間後由下方彈出面板，提供「查看資產」與「導引」兩個按鈕；「導引」只對辦公室開放（其他區域按鈕停用）。
  *
  * @param location 目前的地點（顯示在標題）；返回鍵回到地點選擇頁。
  */
@@ -89,7 +89,8 @@ private fun RoomActions(floor: Floor, room: FloorRoom, onViewAssets: () -> Unit,
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = onViewAssets, modifier = Modifier.weight(1f)) { Text(tr("查看資產", "View assets")) }
-            Button(onClick = onNavigate, modifier = Modifier.weight(1f)) { Text(tr("導引", "Navigate")) }
+            // 室內導引只到辦公室（走廊、大廳、樓梯等沒有目的地門口）
+            Button(onClick = onNavigate, enabled = room.type == "office", modifier = Modifier.weight(1f)) { Text(tr("導引", "Navigate")) }
         }
     }
 }

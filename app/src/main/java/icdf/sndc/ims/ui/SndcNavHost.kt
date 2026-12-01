@@ -3,6 +3,7 @@ package icdf.sndc.ims.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -27,12 +28,12 @@ import icdf.sndc.ims.ui.auth.LoginViewModel
 import icdf.sndc.ims.ui.auth.RegisterScreen
 import icdf.sndc.ims.ui.auth.RegisterViewModel
 import icdf.sndc.ims.ui.home.HomeScreen
-import icdf.sndc.ims.ui.home.PlaceholderScreen
 import icdf.sndc.ims.ui.navigation.FloorPlanScreen
 import icdf.sndc.ims.ui.navigation.LocationSelectScreen
 import icdf.sndc.ims.ui.navigation.NavLocation
 import icdf.sndc.ims.ui.navigation.OfficePickerScreen
-import icdf.sndc.ims.ui.common.tr
+import icdf.sndc.ims.ui.navigation.session.IndoorNavViewModel
+import icdf.sndc.ims.ui.navigation.ui.NavigationScreen
 
 private object Routes {
     const val LOGIN = "login"
@@ -43,7 +44,7 @@ private object Routes {
     const val FLOOR_PLAN = "navigation/floor-plan/{locationId}"
     const val ASSET_DETAIL = "asset/{id}"
     const val ASSET_FORM = "asset-form?id={id}&year={year}&quarter={quarter}"
-    const val GUIDE = "guide?location={location}"
+    const val INDOOR_NAV = "indoor-nav/{siteId}/{floor}/{roomCode}?name={name}"
     const val OFFICE_PICKER = "office-picker/{siteId}?count={count}"
     const val OFFICE_ASSETS = "office-assets/{siteId}/{floor}/{roomCode}?name={name}"
 
@@ -51,7 +52,8 @@ private object Routes {
     fun officeAssets(siteId: String, floor: String, roomCode: String, name: String) =
         "office-assets/$siteId/$floor/$roomCode?name=${android.net.Uri.encode(name)}"
 
-    fun guide(location: String?) = if (location == null) "guide" else "guide?location=${android.net.Uri.encode(location)}"
+    fun indoorNav(siteId: String, floor: String, roomCode: String, name: String) =
+        "indoor-nav/$siteId/$floor/$roomCode?name=${android.net.Uri.encode(name)}"
 
     fun floorPlan(locationId: String) = "navigation/floor-plan/$locationId"
     fun assetDetail(id: String) = "asset/$id"
@@ -178,20 +180,25 @@ fun SndcNavHost(container: AppContainer) {
                 onBack = { nav.popBackStack() },
                 onEdit = { nav.navigate(Routes.assetForm(id)) },
                 onDeleted = { nav.popBackStack() },
-                onGuide = { location -> nav.navigate(Routes.guide(location)) },
+                onGuide = { siteId, floor, roomCode, name -> nav.navigate(Routes.indoorNav(siteId, floor, roomCode, name)) },
             )
         }
+        // 室內導航：一律從 1F 大門出發，導引到 site|floor|room 指定的辦公室門口
         composable(
-            Routes.GUIDE,
-            arguments = listOf(navArgument("location") { type = NavType.StringType; nullable = true; defaultValue = null }),
+            Routes.INDOOR_NAV,
+            arguments = listOf(
+                navArgument("siteId") { type = NavType.StringType },
+                navArgument("floor") { type = NavType.StringType },
+                navArgument("roomCode") { type = NavType.StringType },
+                navArgument("name") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
         ) { entry ->
-            val location = entry.arguments?.getString("location")
-            PlaceholderScreen(
-                title = tr("室內導引", "Indoor guidance"),
-                message = tr("室內導引功能尚未開放。\n\n未來將可從你目前所在的房間或地點，導引你前往", "Indoor guidance is not available yet.\n\nIt will guide you from where you are to ") +
-                    (if (location.isNullOrBlank()) tr("資產的存放位置。", "the asset's location.") else "「$location」。"),
-                onBack = { nav.popBackStack() },
-            )
+            val context = LocalContext.current
+            val floor = entry.arguments?.getString("floor").orEmpty()
+            val roomCode = entry.arguments?.getString("roomCode").orEmpty()
+            val name = entry.arguments?.getString("name").orEmpty()
+            val vm = viewModel { IndoorNavViewModel(context, floor, roomCode, name) }
+            NavigationScreen(viewModel = vm, onExit = { nav.popBackStack() })
         }
         composable(
             Routes.ASSET_FORM,
@@ -230,8 +237,7 @@ fun SndcNavHost(container: AppContainer) {
                     nav.navigate(Routes.officeAssets(location.id, floor.label, room.id, room.name))
                 },
                 onNavigate = { floor, room ->
-                    // TODO: 「導引」之後設計（例如室內導引前往此房間）
-                    android.util.Log.d("FloorPlan", "onNavigate ${location.id}/${floor.label}/${room.id}")
+                    nav.navigate(Routes.indoorNav(location.id, floor.label, room.id, room.name))
                 },
             )
         }

@@ -21,10 +21,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icdf.sndc.ims.ui.common.tr
+import icdf.sndc.ims.ui.navigation.NavLocation
 import icdf.sndc.ims.ui.navigation.label
 
 @Composable
@@ -33,7 +37,8 @@ fun AssetDetailScreen(
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onDeleted: () -> Unit,
-    onGuide: (locationName: String?) -> Unit,
+    /** 室內導引到資產的存放辦公室（site|floor|room）。 */
+    onGuide: (siteCode: String, floor: String, roomCode: String, roomName: String) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
@@ -82,10 +87,22 @@ fun AssetDetailScreen(
                 InfoRow(tr("顏色", "Color"), asset.color)
                 InfoRow(tr("備註", "Remarks"), asset.description)
                 HorizontalDivider()
-                // 室內導引：預留入口，未來從目前位置導引到資產的存放位置
-                Button(onClick = { onGuide(asset.location?.name) }, modifier = Modifier.fillMaxWidth()) {
+                // 室內導引：從 1F 大門導引到資產的存放辦公室
+                var guideMessage by remember(asset.id) { mutableStateOf<String?>(null) }
+                Button(
+                    onClick = {
+                        val office = asset.office
+                        guideMessage = when {
+                            office == null -> tr("此資產尚未存放辦公室", "This asset has not been stored in an office yet")
+                            NavLocation.fromId(office.siteCode)?.hasFloorPlan != true -> tr("此地點尚無室內地圖", "No indoor map for this location yet")
+                            else -> { onGuide(office.siteCode, office.floor, office.roomCode, office.name.orEmpty()); null }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(tr("導引", "Guide me"))
                 }
+                guideMessage?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = onEdit) { Text(tr("修改", "Edit")) }
                     OutlinedButton(
