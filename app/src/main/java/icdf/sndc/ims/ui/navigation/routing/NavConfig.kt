@@ -32,13 +32,22 @@ data class NavConfig(
     /** 未在 [stairs] 中設定的樓梯用此水平長度。 */
     val defaultStairLengthCells: Int = 9,
     val stairs: List<StairSpec> = listOf(
-        StairSpec("indoor", GridPosition(1, 32, 22), 9),
-        StairSpec("outdoor-exit", GridPosition(1, 1, 19), 10),
+        StairSpec("indoor", GridPosition(1, 34, 22), 9),
+        StairSpec("outdoor-exit", GridPosition(1, 3, 16), 10),
     ),
 
     // ---- 導航中 ----
-    /** 與剩餘路線的最短 Chebyshev 距離大於此值 → 重新規劃。 */
-    val offRouteChebyshev: Int = 3,
+    /**
+     * 換樓層判定：站在 `S` 格時，氣壓相對於進入 S 區前的基準下降（上樓）或上升（下樓）超過此值（hPa）。
+     * 0.35 hPa 約等於 3 m 高度差；**需在現場實測校正**。
+     */
+    val floorChangePressureHpa: Float = 0.35f,
+
+    /**
+     * 與剩餘路線的最短 Chebyshev 距離大於此值 → 重新規劃。
+     * 0 = 一離開路線就重算（斜走時經過的轉角格不算離開，見 [RerouteMonitor.progress]）；想放寬可改成 1～3。
+     */
+    val offRouteChebyshev: Int = 0,
     /** 與終點的 Chebyshev 距離小於等於此值 → 已抵達。 */
     val arrivalChebyshev: Int = 1,
     /** 指示用折線簡化（Ramer–Douglas–Peucker）的容許誤差（格），避免斜走鋸齒產生多餘的「稍向左/右」。 */

@@ -9,6 +9,8 @@ enum class Maneuver { STRAIGHT, SLIGHT_LEFT, SLIGHT_RIGHT, LEFT, RIGHT, U_TURN, 
 
 /**
  * 路線上的一個指示：走到 path\[[pathIndex]] 時執行 [maneuver]。
+ * 上／下樓指示的 [pathIndex] 為走進 S 區的那一格，[endIndex] 為實際換樓層前的最後一格（在這之前都算「待上樓」）；
+ * 其他指示兩者相同。
  * @param toFloor 上／下樓的目的樓層。
  * @param enteringArea 轉彎後進入的區域名稱（例如「走廊」）；未知或沒有換區域時為 null。
  */
@@ -18,7 +20,10 @@ data class Instruction(
     val floor: Int,
     val toFloor: Int? = null,
     val enteringArea: String? = null,
-)
+    val endIndex: Int = pathIndex,
+) {
+    val isStairs: Boolean get() = maneuver == Maneuver.STAIRS_UP || maneuver == Maneuver.STAIRS_DOWN
+}
 
 object InstructionGenerator {
     /** 夾角（度）→ 指示；小於 22.5° 視為直行，不產生指示。 */
@@ -50,6 +55,7 @@ object InstructionGenerator {
         route: Route,
         config: NavConfig = NavConfig.DEFAULT,
         areaOf: (GridPosition) -> String? = { null },
+        isStair: (GridPosition) -> Boolean = { false },
     ): List<Instruction> {
         val path = route.path
         val out = mutableListOf<Instruction>()
@@ -65,7 +71,10 @@ object InstructionGenerator {
             }
             if (runNo < polylines.lastIndex) {
                 val to = polylines[runNo + 1].floor
-                out += Instruction(if (to > line.floor) Maneuver.STAIRS_UP else Maneuver.STAIRS_DOWN, last, line.floor, toFloor = to)
+                // 指示放在「走進 S 區」的那一格（這一層路段尾端連續 S 格的第一格）
+                var enter = last
+                while (enter > line.indices.first() && isStair(path[enter - 1])) enter--
+                out += Instruction(if (to > line.floor) Maneuver.STAIRS_UP else Maneuver.STAIRS_DOWN, enter, line.floor, toFloor = to, endIndex = last)
             }
         }
         out += Instruction(Maneuver.ARRIVE, path.lastIndex, route.end.floor)

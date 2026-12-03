@@ -16,8 +16,8 @@ interface PositionProvider {
 }
 
 /**
- * 測試用：由畫面上的方向按鈕模擬移動。每次移動一格，目標格不可走就不動。
- * 從非 `S` 格走進 `S` 格 → 自動換到另一層，落在配對樓梯群中距離最近的 `S` 格。
+ * 測試用：由畫面上的方向按鈕模擬移動。每次移動一格（只在同一層），目標格不可走就不動。
+ * 走進 `S` 格不會自動換樓層；換樓層由 [FloorChangeDetector]（S 區＋氣壓變化）判定後呼叫 [relocate]。
  */
 class SimulatedPositionProvider(private val map: BuildingMap, start: GridPosition) : PositionProvider {
     private val _position = MutableStateFlow(start)
@@ -28,16 +28,17 @@ class SimulatedPositionProvider(private val map: BuildingMap, start: GridPositio
         val current = _position.value
         val next = GridPosition(current.floor, current.x + direction.dx, current.y + direction.dy)
         if (!map.isWalkable(next)) return false
-        _position.value = if (map.isStair(next) && !map.isStair(current)) map.stairTransfer(next)?.landing ?: next else next
+        _position.value = next
         return true
     }
 
-    fun reset(to: GridPosition) {
+    /** 直接移到 [to]（換樓層後的落點）。 */
+    fun relocate(to: GridPosition) {
         _position.value = to
     }
 }
 
-/** 導航除錯開關集中管理：正式版（release）關閉模擬移動按鈕。 */
+/** 導航除錯開關集中管理：正式版（release）關閉模擬移動與模擬上下樓按鈕。 */
 object NavDebug {
     val simulatedMovement: Boolean get() = icdf.sndc.ims.BuildConfig.DEBUG
 }

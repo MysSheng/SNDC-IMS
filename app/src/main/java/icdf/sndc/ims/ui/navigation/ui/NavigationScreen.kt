@@ -37,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -123,6 +124,7 @@ fun NavigationScreen(viewModel: IndoorNavViewModel, onExit: () -> Unit) {
                 plan = ui.plans[nav.position.floor],
                 showDebugPad = ui.simulatedMovement,
                 onMove = viewModel::move,
+                onFloorChange = viewModel::simulateFloorChange,
                 onExit = onExit,
             )
         }
@@ -135,6 +137,7 @@ private fun NavigationContent(
     plan: FloorPlanData?,
     showDebugPad: Boolean,
     onMove: (Direction) -> Unit,
+    onFloorChange: (up: Boolean) -> Unit,
     onExit: () -> Unit,
 ) {
     val following = rememberSaveable { mutableStateOf(true) }
@@ -164,7 +167,13 @@ private fun NavigationContent(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
-                if (showDebugPad) DebugDirectionPad(onMove)
+                if (showDebugPad) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // 站在 S 區時才出現：模擬氣壓變化（上樓 = 氣壓下降）
+                        if (nav.canGoUp || nav.canGoDown) DebugFloorButtons(nav.canGoUp, nav.canGoDown, onFloorChange)
+                        DebugDirectionPad(onMove)
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 if (!following.value) {
                     ExtendedFloatingActionButton(
@@ -291,6 +300,11 @@ private fun InstructionBanner(nav: NavigationState) {
         nav.error == NavError.NO_ROUTE -> Triple(Icons.Filled.WarningAmber,
             tr("無法規劃路線", "No route found"), tr("請移動到走廊後再試", "Move to a corridor and try again"))
         nav.arrived -> Triple(Icons.Filled.Place, tr("已抵達", "You have arrived"), nav.destination.name)
+        // 已在要使用的樓梯 S 區內：等待氣壓判定換樓層
+        nav.atStairs && next != null -> Triple(Icons.Filled.Stairs, instructionText(next, nav),
+            tr("到達 ${floorLabel(next.toFloor ?: 0)} 後會自動切換樓層", "The map switches when you reach ${floorLabel(next.toFloor ?: 0)}"))
+        next?.isStairs == true -> Triple(Icons.Filled.Stairs, tr("前往樓梯，", "Head to the stairs, ") + instructionText(next, nav),
+            if (nav.distanceToNextMeters < 1.0) tr("現在", "Now") else tr("${meters(nav.distanceToNextMeters)}後", "In ${meters(nav.distanceToNextMeters)}"))
         next == null -> Triple(Icons.Filled.Straight, tr("直行", "Go straight"), "")
         nav.bannerManeuver == Maneuver.STRAIGHT -> Triple(Icons.Filled.Straight,
             tr("直行 ${meters(nav.distanceToNextMeters)}", "Go straight for ${meters(nav.distanceToNextMeters)}"),
@@ -374,6 +388,17 @@ private fun TripCard(nav: NavigationState, onExit: () -> Unit) {
             Button(onClick = onExit, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
                 Text(tr("結束", "End"))
             }
+        }
+    }
+}
+
+/** 除錯用：站在 S 區時模擬上樓／下樓（改變模擬氣壓；正式版由 NavDebug 關閉）。 */
+@Composable
+private fun DebugFloorButtons(canGoUp: Boolean, canGoDown: Boolean, onFloorChange: (up: Boolean) -> Unit) {
+    Surface(shape = MaterialTheme.shapes.large, tonalElevation = 2.dp, shadowElevation = 4.dp, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)) {
+        Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (canGoUp) FilledTonalButton(onClick = { onFloorChange(true) }) { Text(tr("上樓", "Up")) }
+            if (canGoDown) FilledTonalButton(onClick = { onFloorChange(false) }) { Text(tr("下樓", "Down")) }
         }
     }
 }
