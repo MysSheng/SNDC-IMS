@@ -56,15 +56,26 @@ class BuildingMap(
 
     fun stairGroupAt(p: GridPosition): StairGroup? = stairGroups.firstOrNull { p in it }
 
-    /** 站在 `S` 格 [from] 時換到另一層：落在配對群中距離最近的 `S` 格；不是 `S` 格或沒有配對時為 null。 */
-    fun stairTransfer(from: GridPosition): StairTransfer? {
+    /**
+     * 站在 `S` 格 [from] 時換到 [toFloor]（必須是配對樓梯所在的相鄰樓層）：
+     * 落在配對群（另一層同一座樓梯的 `S` 區）中與 [from] 距離最近的 `S` 格（同距離取較小的 y、再取較小的 x）；
+     * 兩層 `S` 區重疊時就是同一個 (x, y)。例如 1F 樓梯在樓梯間右側、2F 在左側時，會落在 2F 同一列最靠近的那一格。
+     * 不是 `S` 格、或這座樓梯沒有通往 [toFloor] 時為 null。
+     */
+    fun stairTransfer(from: GridPosition, toFloor: Int): StairTransfer? {
         val group = stairGroupAt(from) ?: return null
-        val link = stairLinks.firstOrNull { it.lower === group || it.upper === group } ?: return null
+        val link = stairLinks.firstOrNull { (it.lower === group || it.upper === group) && it.other(group).floor == toFloor } ?: return null
         val target = link.other(group)
-        val landing = target.cells.minWith(compareBy<GridPosition> { hypot((it.x - from.x).toDouble(), (it.y - from.y).toDouble()) }
-            .thenBy { it.y }.thenBy { it.x })
+        val same = GridPosition(toFloor, from.x, from.y)
+        val landing = if (same in target) same else target.cells.minWith(
+            compareBy<GridPosition> { hypot((it.x - from.x).toDouble(), (it.y - from.y).toDouble()) }.thenBy { it.y }.thenBy { it.x },
+        )
         return StairTransfer(landing, link)
     }
+
+    /** 從 `S` 格 [from] 可以換到的所有樓層（上樓、下樓）。 */
+    fun stairTransfers(from: GridPosition): List<StairTransfer> =
+        listOf(from.floor + 1, from.floor - 1).mapNotNull { stairTransfer(from, it) }
 
     /** 相鄰兩格之間（不同樓層）的樓梯；不是樓梯轉換時為 null。 */
     fun stairLinkBetween(a: GridPosition, b: GridPosition): StairLink? {

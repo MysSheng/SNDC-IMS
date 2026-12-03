@@ -26,8 +26,8 @@ class Route(val path: List<GridPosition>, val cost: Double, val cumulativeMeters
  *
  * - 8 方向：直走成本 1、斜走 √2；不可斜切牆角（兩個正交鄰格任一不可走就禁止斜走）。
  * - 轉彎懲罰（45°/90°/135°/180°）與貼牆懲罰見 [NavConfig]。
- * - `S` 格：從非 `S` 格走進 `S` 格就會換樓層（與使用者實際行為一致），因此這種狀態只能走跨樓層邊；
- *   同層 `S` → `S` 不連通；換樓層後的落點可以往非 `S` 格走出。
+ * - `S` 格（換樓層緩衝區）在同層可以自由走動；另有跨樓層邊連到配對樓梯另一層的同一 (x, y)，
+ *   成本為該樓梯的跨樓層成本（每次換樓層只計一次）。實際換樓層由 S 區內的氣壓變化判定（見 FloorChangeDetector）。
  * - 多終點：任一個終點先被取出即結束，即為成本最小者。
  */
 class Router(private val map: BuildingMap) {
@@ -97,11 +97,9 @@ class Router(private val map: BuildingMap) {
                 }
             }
 
-            val onStair = map.isStair(pos)
-            if (onStair) {
-                map.stairTransfer(pos)?.let { relax(it.landing, noDir, it.link.cost) }
-                // 從非 S 格走進 S 格 → 一定換樓層，不能在同層繼續走
-                if (dir != noDir) continue
+            // 換樓層：S 格連到另一層同一 (x, y)（每次換樓層只計一次樓梯成本）
+            if (map.isStair(pos)) {
+                for (t in map.stairTransfers(pos)) relax(t.landing, noDir, t.link.cost)
             }
             val grid = map.grid(pos.floor) ?: continue
             val heading = if (dir == noDir) null else Direction.entries[dir]
@@ -110,7 +108,6 @@ class Router(private val map: BuildingMap) {
                 if (!grid.isWalkable(nx, ny)) continue
                 if (nd.isDiagonal && (!grid.isWalkable(pos.x + nd.dx, pos.y) || !grid.isWalkable(pos.x, pos.y + nd.dy))) continue
                 val next = GridPosition(pos.floor, nx, ny)
-                if (onStair && map.isStair(next)) continue
                 val step = if (nd.isDiagonal) SQRT2 else 1.0
                 val wall = if (nearWall[cellIndex(pos.floor, nx, ny)]) config.wallPenalty else 0.0
                 relax(next, nd.ordinal, step + turnPenalty(heading, nd) + wall)

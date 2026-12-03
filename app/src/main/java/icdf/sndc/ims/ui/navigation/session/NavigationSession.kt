@@ -47,6 +47,13 @@ data class NavigationState(
     val arrived: Boolean = false,
     val rerouteCount: Int = 0,
     val error: NavError? = null,
+    /** 目前站在 S 格（換樓層緩衝區）。 */
+    val inStairZone: Boolean = false,
+    /** 站在 S 區且這座樓梯可以上樓／下樓（除錯用「上樓／下樓」按鈕據此顯示）。 */
+    val canGoUp: Boolean = false,
+    val canGoDown: Boolean = false,
+    /** 下一個指示是上／下樓，且使用者已經在要使用的那座樓梯的 S 區內（等待氣壓判定換樓層）。 */
+    val atStairs: Boolean = false,
 ) {
     /** 路線終點（門外那一格）。 */
     val routeEnd: GridPosition? get() = route?.end
@@ -91,9 +98,13 @@ class NavigationSession(
             plan(position, prev.rerouteCount)
         } else {
             val progress = RerouteMonitor.progress(route, prev.progressIndex, position)
+            val stairIndex = waitingStairIndex(route, prev.progressIndex, position)
             when {
                 RerouteMonitor.hasArrived(route, position, config) ->
                     derive(prev.copy(position = position), route, route.path.lastIndex)
+                // 在路線要使用的樓梯 S 區內走動（等待換樓層）不算偏離
+                stairIndex != null -> derive(prev.copy(position = position), route, progress?.index ?: stairIndex)
+                // 離開路線（超過 offRouteChebyshev），或換到路線此刻沒有的樓層 → 重算
                 RerouteMonitor.isOffRoute(progress, config) -> plan(position, prev.rerouteCount + 1)
                 else -> derive(prev.copy(position = position), route, progress!!.index)
             }
@@ -103,17 +114,22 @@ class NavigationSession(
 
     private fun plan(from: GridPosition, rerouteCount: Int): NavigationState {
         val base = NavigationState(position = from, heading = _state.value.heading, destination = destination, rerouteCount = rerouteCount)
-        if (targets.isEmpty()) return base.copy(error = NavError.NO_DOOR)
-        val route = router.route(from, targets) ?: return base.copy(error = NavError.NO_ROUTE)
-        instructions = InstructionGenerator.generate(route, config, areaOf)
+        if (targets.isEmpty()) return base.copy(error = NavError.NO_DOOR).withStairFlags()
+        val route = router.route(from, targets) ?: return base.copy(error = NavError.NO_ROUTE).withStairFlags()
+        instructions = InstructionGenerator.generate(route, config, areaOf, map::isStair)
         return derive(base, route, 0)
     }
 
     private fun derive(base: NavigationState, route: Route, progressIndex: Int): NavigationState {
         val cum = route.cumulativeMeters
         val arrived = RerouteMonitor.hasArrived(route, base.position, config)
-        val next = if (arrived) instructions.last() else instructions.firstOrNull { it.pathIndex > progressIndex } ?: instructions.last()
+        val next = if (arrived) instructions.last()
+        else instructions.firstOrNull { it.pathIndex > progressIndex || (it.isStairs && it.endIndex >= progressIndex) } ?: instructions.last()
         val toNext = (cum[next.pathIndex] - cum[progressIndex]).coerceAtLeast(0.0)
+        val pos = base.position
+        val inStair = map.isStair(pos)
+        val atStairs = !arrived && next.isStairs && inStair &&
+            map.stairGroupAt(pos) === map.stairGroupAt(route.path[next.endIndex])
         val remaining = if (arrived) 0.0 else (route.totalMeters - cum[progressIndex]).coerceAtLeast(0.0)
         val banner = when {
             arrived -> Maneuver.ARRIVE
@@ -131,7 +147,38 @@ class NavigationSession(
             etaSeconds = ceil(remaining / config.walkSpeedMps).toInt(),
             arrived = arrived,
             error = null,
+            atStairs = atStairs,
+        ).withStairFlags()
+    }
+
+    /** 依目前位置填入 S 區相關旗標（也用於規劃失敗的狀態）。 */
+    private fun NavigationState.withStairFlags(): NavigationState {
+        val inStair = map.isStair(position)
+        return copy(
+            inStairZone = inStair,
+            canGoUp = inStair && map.stairTransfer(position, position.floor + 1) != null,
+            canGoDown = inStair && map.stairTransfer(position, position.floor - 1) != null,
         )
+    }
+
+    /**
+     * 使用者站在路線下一次換樓層所用樓梯的 S 區內時，回傳對應的路線索引（否則 null）：
+     * - 在出發層的 S 區（等待換樓層）→ 換樓層前最後一格；
+     * - 在抵達層的 S 區（剛換完樓層，落點不一定剛好是路線上的那一格）→ 換樓層後第一格。
+     * 這兩種情況都不算偏離。
+     */
+    private fun waitingStairIndex(route: Route, fromIndex: Int, position: GridPosition): Int? {
+        if (!map.isStair(position)) return null
+        val path = route.path
+        val group = map.stairGroupAt(position) ?: return null
+        val start = (fromIndex - 1).coerceAtLeast(0)
+        val cross = (start until path.lastIndex).firstOrNull { path[it].floor != path[it + 1].floor } ?: return null
+        return when {
+            // 已經走過這次換樓層（進度在抵達層）又回到出發層 → 不豁免，視為換到非預期樓層
+            fromIndex <= cross && path[cross].floor == position.floor && map.stairGroupAt(path[cross]) === group -> cross
+            path[cross + 1].floor == position.floor && map.stairGroupAt(path[cross + 1]) === group -> cross + 1
+            else -> null
+        }
     }
 
     private fun segments(path: List<GridPosition>): List<RouteSegment> =
