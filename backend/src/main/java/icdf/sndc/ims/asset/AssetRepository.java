@@ -19,7 +19,24 @@ public interface AssetRepository extends JpaRepository<Asset, UUID>, JpaSpecific
     /** 含 Soft Deleted 紀錄：asset_code 全域唯一。 */
     boolean existsByAssetCode(String assetCode);
 
-    boolean existsByAssetCodeAndIdNot(String assetCode, UUID id);
+    Optional<Asset> findByAssetCode(String assetCode);
+
+    /** 產生不重複的內部編號，例如「60109-0003#R1」（R＝拆分報銷、D＝已刪除而讓出編號）。 */
+    default String nextInternalCode(String code, String kind) {
+        int n = 1;
+        while (existsByAssetCode(code + "#" + kind + n)) {
+            n++;
+        }
+        return code + "#" + kind + n;
+    }
+
+    @EntityGraph(attributePaths = {"manager", "location", "office"})
+    List<Asset> findByDeletedAtIsNull();
+
+    List<Asset> findBySplitFromCodeAndDeletedAtIsNull(String splitFromCode);
+
+    @Query("select a.reviewStatus, count(a) from Asset a where a.deletedAt is null group by a.reviewStatus")
+    List<Object[]> countByReviewStatus();
 
     /** 含 Soft Deleted 紀錄（匯入時同編號的已刪除資產會被恢復）。 */
     List<Asset> findByAssetCodeIn(Collection<String> assetCodes);

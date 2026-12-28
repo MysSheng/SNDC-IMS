@@ -5,416 +5,374 @@ import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
-import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.ResultActions;
-import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/**
- * 規格書第 4.6 節：匯入主管的財產清單（預覽 → 確認）、盤點期別篩選、勾選匯出。
- * 測試資料在程式中產生（版面與主管的 Excel 相同），不使用真實清單。
- */
+/** ICDF 資產檔（29 欄）的完整覆蓋匯入、匯出、照片 ZIP 與報銷清單。測試資料皆為虛構。 */
 class AssetImportExportIntegrationTest extends ApiTestSupport {
 
+    /** 與專案負責人提供的範例檔表頭完全相同（順序與文字）。 */
+    static final List<String> HEADERS = List.of("駐團名稱", "類型", "狀態", "類別", "財產編號", "財產名稱", "計畫別", "單位",
+            "經費來源", "單價", "規格", "幣別", "匯率", "購買日期", "放置地點", "保管人", "車牌號碼", "使用年限", "數量",
+            "入帳日期", "支帳年度", "購案次號", "報廢日期", "減損原因", "繳出地點", "處裡方式", "外交替代役財產",
+            "地域司專案計畫", "備註");
+
     String token;
+    String location;
+    String custodian;
 
     @BeforeEach
     void seed() throws Exception {
         cleanDatabase();
-        token = registerAndGetToken("測試員");
+        token = registerAndGetToken("匯入員");
+        location = read(postJson("/api/v1/locations", Map.of("name", "第一辦公室")), "$.id");
+        custodian = read(postJson("/api/v1/managers", Map.of("displayName", "李大豪")), "$.id");
     }
 
     @Test
-    void previewThenConfirmImportsSupervisorWorkbook() throws Exception {
-        byte[] xlsx = supervisorWorkbook("王小明", List.of(
-                row("301200304-0001  ", "冷氣機", "SAMSUNG AR18KCF 1.5噸分離式冷氣機", "2021", 5, "ICT中心", "套", "650.00", "財國合發字第1號"),
-                row("301200304-0002", "冷氣機", "SAMSUNG AR18KCF 1.5噸分離式冷氣機", "2021", 5, "ICT中心", "套", "650.00", null),
-                row("60107-0035", "書櫃", "木製側櫃", "2026", 1, "團部", "個", "20.00", null)));
+    void importOverwritesEverythingButKeepsPhotosAndOffice() throws Exception {
+        String keep = create("K001", "舊名稱");
+        create("K002", "檔案中沒有的");
+        jdbc.update("UPDATE assets SET review_status = 'IN_USE'");
+        perform(multipart("/api/v1/assets/" + keep + "/images")
+                .file(new MockMultipartFile("file", "p.jpg", "image/jpeg", ReviewFlowIntegrationTest.JPEG)))
+                .andExpect(status().isCreated());
+        perform(put("/api/v1/assets/office").contentType(MediaType.APPLICATION_JSON).content(toJson(Map.of(
+                "assetIds", List.of(keep),
+                "office", Map.of("siteCode", "data-center", "floor", "1F", "roomCode", "R03")))))
+                .andExpect(status().isOk());
 
-        ResultActions preview = upload("ICT計畫_2026Q3.xlsx", xlsx, null, null)
+        byte[] file = xlsx(List.of(
+                row("財產編號", "K001", "財產名稱", "新名稱", "購買日期", "2025-03-04", "單價", "1,234.50", "匯率", "31.2",
+                        "放置地點", "倉庫", "保管人", "王小明", "數量", "4", "外交替代役財產", "否", "地域司專案計畫", "是"),
+                row("財產編號", "N001", "財產名稱", "只有必要欄位")));
+        ResultActions preview = preview("icdf.xlsx", file)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.period").value("2026Q3"))
-                .andExpect(jsonPath("$.techMission").value("駐索馬利蘭技術團"))
-                .andExpect(jsonPath("$.totalRows").value(3))
-                .andExpect(jsonPath("$.createCount").value(3))
-                .andExpect(jsonPath("$.updateCount").value(0))
                 .andExpect(jsonPath("$.errorCount").value(0))
-                .andExpect(jsonPath("$.newLocations.length()").value(2))
-                .andExpect(jsonPath("$.newCustodians[0]").value("王小明"))
-                .andExpect(jsonPath("$.token").exists());
-        // 「新增」工作表（增置單）不可被當成資產匯入
-        String previewToken = read(preview, "$.token");
-        assertThat(count("SELECT COUNT(*) FROM assets")).isZero();
-
-        perform(post("/api/v1/assets/import/" + previewToken + "/confirm"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.created").value(3))
-                .andExpect(jsonPath("$.period").value("2026Q3"));
-        // 同一份預覽不能確認第二次
-        perform(post("/api/v1/assets/import/" + previewToken + "/confirm"))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("IMPORT_NOT_FOUND"));
-
-        perform(get("/api/v1/assets").param("keyword", "301200304-0001"))
-                .andExpect(jsonPath("$.totalItems").value(1))
-                .andExpect(jsonPath("$.items[0].assetCode").value("301200304-0001"))
-                .andExpect(jsonPath("$.items[0].purchaseDate").value("2021-05-01"))
-                .andExpect(jsonPath("$.items[0].manager.name").value("王小明"))
-                .andExpect(jsonPath("$.items[0].location.name").value("ICT中心"))
-                .andExpect(jsonPath("$.items[0].unit").value("套"))
-                .andExpect(jsonPath("$.items[0].valueUsd").value(650.0))
-                .andExpect(jsonPath("$.items[0].acquisitionType").value("當地採購"))
-                .andExpect(jsonPath("$.items[0].description").value("財國合發字第1號"))
-                .andExpect(jsonPath("$.items[0].expectedExpiryDate").doesNotExist())
-                .andExpect(jsonPath("$.items[0].periods[0].quarter").value(3));
-        perform(get("/api/v1/assets").param("year", "2026").param("quarter", "3"))
-                .andExpect(jsonPath("$.totalItems").value(3));
-    }
-
-    @Test
-    void reimportNextQuarterUpdatesAndKeepsBothPeriods() throws Exception {
-        importAndConfirm("清單_2026Q3.xlsx", supervisorWorkbook("王小明", List.of(
-                row("60107-0035", "書櫃", "木製側櫃", "2026", 1, "團部", "個", "20.00", null),
-                row("60107-0036", "書櫃", "木製立式置物櫃", "2026", 1, "團部", "個", "260.00", null))));
-        String id = read(perform(get("/api/v1/assets").param("keyword", "60107-0035")), "$.items[0].id");
-        // 手動補上使用年限與顏色：重新匯入時不應被清掉
-        Map<String, Object> edit = new LinkedHashMap<>();
-        edit.put("assetCode", "60107-0035");
-        edit.put("itemName", "書櫃");
-        edit.put("techMission", "駐索馬利蘭技術團");
-        edit.put("managerId", read(perform(get("/api/v1/assets/" + id)), "$.manager.id"));
-        edit.put("purchaseDate", "2026-01-01");
-        edit.put("usefulLifeYears", 8);
-        edit.put("locationId", read(perform(get("/api/v1/assets/" + id)), "$.location.id"));
-        edit.put("color", "咖啡色");
-        edit.put("specification", "木製側櫃");
-        perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/v1/assets/" + id)
-                .contentType(MediaType.APPLICATION_JSON).content(toJson(edit))).andExpect(status().isOk());
-
-        // Q4：0035 移到 ICT中心，0036 不在清單上，新增 0037
-        String t = read(upload("清單_2026Q4.xlsx", supervisorWorkbook("王小明", List.of(
-                row("60107-0035", "書櫃", null, "2026", 1, "ICT中心", "個", "20.00", null),
-                row("60107-0037", "白板", "白板 2m*1m", "2026", 9, "ICT中心", "具", "35.00", null))), null, null)
+                .andExpect(jsonPath("$.totalRows").value(2))
                 .andExpect(jsonPath("$.createCount").value(1))
-                .andExpect(jsonPath("$.updateCount").value(1)), "$.token");
-        perform(post("/api/v1/assets/import/" + t + "/confirm")).andExpect(status().isOk());
+                .andExpect(jsonPath("$.updateCount").value(1))
+                .andExpect(jsonPath("$.removeCount").value(1))
+                .andExpect(jsonPath("$.pendingCount").value(0))
+                .andExpect(jsonPath("$.newLocations[0]").value("倉庫"))
+                .andExpect(jsonPath("$.newCustodians[0]").value("王小明"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL", Integer.class)).isEqualTo(2);
 
-        perform(get("/api/v1/assets/" + id))
-                .andExpect(jsonPath("$.location.name").value("ICT中心"))
-                .andExpect(jsonPath("$.usefulLifeYears").value(8))
-                .andExpect(jsonPath("$.color").value("咖啡色"))
-                .andExpect(jsonPath("$.specification").value("木製側櫃"))
-                .andExpect(jsonPath("$.expectedExpiryDate").value("2034-01-01"))
-                .andExpect(jsonPath("$.periods.length()").value(2));
-        perform(get("/api/v1/assets").param("year", "2026").param("quarter", "4")).andExpect(jsonPath("$.totalItems").value(2));
-        perform(get("/api/v1/assets").param("year", "2026").param("quarter", "3")).andExpect(jsonPath("$.totalItems").value(2));
-        perform(get("/api/v1/assets").param("year", "2026")).andExpect(jsonPath("$.totalItems").value(3));
-        assertThat(count("SELECT COUNT(*) FROM locations WHERE name = 'ICT中心'")).isEqualTo(1);
+        confirm(read(preview, "$.token"), false)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.created").value(1))
+                .andExpect(jsonPath("$.updated").value(1))
+                .andExpect(jsonPath("$.removed").value(1));
+
+        perform(get("/api/v1/assets/" + keep))
+                .andExpect(jsonPath("$.itemName").value("新名稱"))
+                .andExpect(jsonPath("$.unitPrice").value(1234.5))
+                .andExpect(jsonPath("$.purchaseDate").value("2025-03-04"))
+                .andExpect(jsonPath("$.location.name").value("倉庫"))
+                .andExpect(jsonPath("$.manager.name").value("王小明"))
+                .andExpect(jsonPath("$.quantity").value(4))
+                .andExpect(jsonPath("$.regionalProject").value(true))
+                .andExpect(jsonPath("$.category").doesNotExist())   // 檔案空白：清空
+                .andExpect(jsonPath("$.reviewStatus").value("IN_USE"))
+                .andExpect(jsonPath("$.office.roomCode").value("R03"));
+        perform(get("/api/v1/assets/" + keep + "/images")).andExpect(jsonPath("$.length()").value(1));
+        perform(get("/api/v1/assets")).andExpect(jsonPath("$.totalItems").value(2));
+        // 同一份預覽只能確認一次
+        confirm(read(preview, "$.token"), true).andExpect(status().isNotFound());
     }
 
     @Test
-    void invalidRowsBlockTheWholeImport() throws Exception {
-        upload("清單_2026Q3.xlsx", supervisorWorkbook("王小明", List.of(
-                row("A-1", "冷氣機", null, "2021", 5, "ICT中心", "套", "650.00", null),
-                row("A-1", "冷氣機", null, "2021", 5, "ICT中心", "套", "650.00", null),
-                row("A-2", "冷氣機", null, "1999", 5, "ICT中心", "套", "650.00", null),
-                row("A-3", "冷氣機", null, "2021", 13, "ICT中心", "套", "abc", null),
-                row("A-4", null, null, "2021", 5, null, "套", "1", null))), null, null)
+    void pendingLocalChangesNeedExplicitConsent() throws Exception {
+        create("P001", "本地新增");
+        ResultActions preview = preview("icdf.xlsx", xlsx(List.of(row("財產編號", "N001", "財產名稱", "椅子"))))
+                .andExpect(jsonPath("$.pendingCount").value(1))
+                .andExpect(jsonPath("$.pendingChanges[0].assetCode").value("P001"))
+                .andExpect(jsonPath("$.pendingChanges[0].reviewStatus").value("NEW"));
+        String t = read(preview, "$.token");
+        confirm(t, false).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PENDING_LOCAL_CHANGES"));
+        perform(get("/api/v1/assets").param("assetCode", "P001")).andExpect(jsonPath("$.totalItems").value(1));
+        // 被拒絕後同一份預覽仍可用
+        confirm(t, true).andExpect(status().isOk()).andExpect(jsonPath("$.removed").value(1));
+        // 移除的資產再次出現在檔案中：恢復
+        ResultActions again = preview("icdf.xlsx", xlsx(List.of(row("財產編號", "P001", "財產名稱", "回來了"))));
+        confirm(read(again, "$.token"), false).andExpect(status().isOk()).andExpect(jsonPath("$.created").value(1));
+        perform(get("/api/v1/assets")).andExpect(jsonPath("$.totalItems").value(1))
+                .andExpect(jsonPath("$.items[0].itemName").value("回來了"));
+    }
+
+    @Test
+    void anyErrorBlocksTheWholeFile() throws Exception {
+        create("K001", "既有");
+        ResultActions r = preview("bad.xlsx", xlsx(List.of(
+                row("財產編號", "A1", "財產名稱", "椅子"),
+                row("財產編號", "A1", "財產名稱", "重複"),
+                row("財產名稱", "沒有編號"),
+                row("財產編號", "A2", "財產名稱", "日期錯", "購買日期", "2025-02-30"),
+                row("財產編號", "A3", "財產名稱", "數量錯", "數量", "1.5"),
+                row("財產編號", "A4", "財產名稱", "是否錯", "外交替代役財產", "也許"),
+                row("財產編號", "A5", "財產名稱", "單價錯", "單價", "很貴"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").doesNotExist())
                 .andExpect(jsonPath("$.errorCount").value(6))
-                .andExpect(jsonPath("$.errors[0].row").value(7))
-                .andExpect(jsonPath("$.errors[0].assetCode").value("A-1"));
-        assertThat(count("SELECT COUNT(*) FROM assets")).isZero();
+                .andExpect(jsonPath("$.errors[0].row").value(3));
+        assertThat(read(r, "$.errors[1].message")).contains("財產編號");
     }
 
     @Test
-    void periodIsRequiredWhenFileNameHasNone() throws Exception {
-        byte[] xlsx = supervisorWorkbook("王小明", List.of(row("A-1", "冷氣機", null, "2021", 5, "ICT中心", "套", "1", null)));
-        upload("清單.xlsx", xlsx, null, null)
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.details[0].field").value("year"));
-        upload("清單.xlsx", xlsx, 2026, 5)
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.details[0].field").value("quarter"));
-        upload("清單.xlsx", xlsx, 2025, 4).andExpect(jsonPath("$.period").value("2025Q4"));
+    void incompleteOrEmptyFilesAreRejected() throws Exception {
+        List<String> missing = new ArrayList<>(HEADERS);
+        missing.remove("保管人");
+        String msg = read(preview("m.xlsx", xlsx(missing, List.of(row("財產編號", "A1", "財產名稱", "椅子"))))
+                .andExpect(jsonPath("$.token").doesNotExist()), "$.errors[0].message");
+        assertThat(msg).contains("保管人");
+        // 範例檔只有表頭：不可匯入，否則會清空全部資產
+        preview("empty.xlsx", xlsx(List.of()))
+                .andExpect(jsonPath("$.token").doesNotExist()).andExpect(jsonPath("$.errorCount").value(1));
+        preview("broken.xlsx", new byte[]{'P', 'K', 3, 4, 0, 0}).andExpect(jsonPath("$.token").doesNotExist());
     }
 
     @Test
-    void csvInUtf8AndBig5IsAccepted() throws Exception {
-        String csv = "財產編號,財產名稱,規格及摘要,購置日期,購置類型,放置地點,保管人,單位,數量,美金,備註\r\n"
-                + "C-001,碎紙機,\"碎紙機, 大型\",2020/11/03,當地採購,ICT中心,陳大文,具,1,\"1,145.00\",\r\n";
-        byte[] utf8 = ("﻿" + csv).getBytes(StandardCharsets.UTF_8);
-        String t = read(upload("assets.csv", utf8, 2026, 3, "駐索馬利蘭技術團")
-                .andExpect(jsonPath("$.errorCount").value(0))
-                .andExpect(jsonPath("$.newCustodians[0]").value("陳大文")), "$.token");
-        perform(post("/api/v1/assets/import/" + t + "/confirm")).andExpect(status().isOk());
-        perform(get("/api/v1/assets").param("keyword", "C-001"))
-                .andExpect(jsonPath("$.items[0].specification").value("碎紙機, 大型"))
-                .andExpect(jsonPath("$.items[0].purchaseDate").value("2020-11-03"))
-                .andExpect(jsonPath("$.items[0].valueUsd").value(1145.0));
-
-        byte[] big5 = csv.replace("C-001", "C-002").getBytes(Charset.forName("MS950"));
-        upload("assets.csv", big5, 2026, 3, "駐索馬利蘭技術團")
-                .andExpect(jsonPath("$.errorCount").value(0))
-                .andExpect(jsonPath("$.createCount").value(1));
+    void readsCsvInUtf8AndBig5AndSeveralDateFormats() throws Exception {
+        String header = String.join(",", HEADERS).replace("處裡方式", "處理方式");
+        for (Charset cs : List.of(StandardCharsets.UTF_8, Charset.forName("MS950"))) {
+            StringBuilder csv = new StringBuilder(header).append("\r\n");
+            int n = 0;
+            for (String d : List.of("2025/3/4", "114/3/4", "20250304", "2025年3月4日")) {
+                csv.append(",,,,C").append(++n).append(",\"椅子,大\",,,,,,,,")
+                        .append(d).append(",,,,,,,,,,,,,,,\r\n");
+            }
+            ResultActions p = preview("a.csv", csv.toString().getBytes(cs)).andExpect(jsonPath("$.errorCount").value(0));
+            confirm(read(p, "$.token"), false).andExpect(status().isOk());
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM assets WHERE purchase_date = DATE '2025-03-04' "
+                    + "AND item_name = '椅子,大' AND deleted_at IS NULL", Integer.class)).isEqualTo(4);
+        }
     }
 
     @Test
-    void anotherUserCannotConfirmMyPreview() throws Exception {
-        String t = read(upload("清單_2026Q3.xlsx", supervisorWorkbook("王小明",
-                List.of(row("A-1", "冷氣機", null, "2021", 5, "ICT中心", "套", "1", null))), null, null), "$.token");
-        String other = registerAndGetToken("另一位");
-        mvc.perform(bearer(post("/api/v1/assets/import/" + t + "/confirm"), other)).andExpect(status().isNotFound());
-        perform(delete("/api/v1/assets/import/" + t)).andExpect(status().isNoContent());
-        perform(post("/api/v1/assets/import/" + t + "/confirm")).andExpect(status().isNotFound());
+    void importAcceptsAtMost5000Rows() throws Exception {
+        StringBuilder csv = new StringBuilder(String.join(",", HEADERS)).append("\r\n");
+        for (int i = 1; i <= 5000; i++) {
+            csv.append(",,,,L").append(i).append(",椅子").append(",".repeat(23)).append("\r\n");
+        }
+        preview("max.csv", csv.toString().getBytes(StandardCharsets.UTF_8))
+                .andExpect(jsonPath("$.errorCount").value(0)).andExpect(jsonPath("$.totalRows").value(5000));
+        csv.append(",,,,L5001,椅子").append(",".repeat(23)).append("\r\n");
+        String msg = read(preview("over.csv", csv.toString().getBytes(StandardCharsets.UTF_8))
+                .andExpect(jsonPath("$.token").doesNotExist()), "$.errors[0].message");
+        assertThat(msg).contains("5000");
     }
 
     @Test
-    void exportSelectedAssetsAsSupervisorLayout() throws Exception {
-        importAndConfirm("清單_2026Q3.xlsx", supervisorWorkbook("王小明", List.of(
-                row("60107-0035", "書櫃", "木製側櫃", "2026", 1, "團部", "個", "20.00", null),
-                row("60107-0036", "書櫃", "=HYPERLINK(\"x\")", "2026", 1, "團部", "個", "260.00", null),
-                row("60107-0037", "白板", null, "2026", 9, "ICT中心", "具", "35.00", null))));
-        String a = read(perform(get("/api/v1/assets").param("keyword", "60107-0035")), "$.items[0].id");
-        String b = read(perform(get("/api/v1/assets").param("keyword", "60107-0036")), "$.items[0].id");
+    void exportHasExactly29ColumnsAndCanBeImportedBack() throws Exception {
+        create("E001", "=危險公式");
+        create("E002", "印表機");
+        MockHttpServletResponse res = export(Map.of("format", "XLSX"));
+        assertThat(fileName(res)).startsWith("資產清單_").endsWith(".xlsx");
+        byte[] bytes = res.getContentAsByteArray();
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
+            Sheet sheet = wb.getSheetAt(0);
+            assertThat(texts(sheet.getRow(0))).isEqualTo(HEADERS);
+            assertThat(sheet.getLastRowNum()).isEqualTo(2);
+            assertThat(sheet.getRow(1).getCell(5).getStringCellValue()).isEqualTo("=危險公式");
+            assertThat(sheet.getRow(1).getCell(13).getLocalDateTimeCellValue().toLocalDate()).hasToString("2024-01-15");
+            assertThat(sheet.getRow(1).getCell(13).getCellStyle().getDataFormatString()).isEqualTo("yyyy-mm-dd");
+            assertThat(sheet.getRow(1).getCell(27).getStringCellValue()).isEqualTo("是");
+        }
+        String csv = export(Map.of("format", "CSV")).getContentAsString(StandardCharsets.UTF_8);
+        assertThat(csv).startsWith("\uFEFF" + String.join(",", HEADERS) + "\r\n").contains("2024-01-15");
 
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("ids", List.of(a, b));
-        body.put("year", 2026);
-        body.put("quarter", 3);
-        byte[] file = perform(post("/api/v1/assets/export").contentType(MediaType.APPLICATION_JSON).content(toJson(body)))
-                .andExpect(status().isOk())
-                .andExpect(header().string("Content-Type",
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("2026Q3")))
-                .andReturn().getResponse().getContentAsByteArray();
+        for (byte[] file : List.of(bytes, csv.getBytes(StandardCharsets.UTF_8))) {
+            ResultActions p = preview("back", file)
+                    .andExpect(jsonPath("$.errorCount").value(0)).andExpect(jsonPath("$.updateCount").value(2));
+            confirm(read(p, "$.token"), true).andExpect(status().isOk());
+        }
+        perform(get("/api/v1/assets").param("assetCode", "E002"))
+                .andExpect(jsonPath("$.items[0].unitPrice").value(650.5))
+                .andExpect(jsonPath("$.items[0].exchangeRate").value(31.25))
+                .andExpect(jsonPath("$.items[0].usefulLifeYears").value(5.0))
+                .andExpect(jsonPath("$.items[0].regionalProject").value(true));
+    }
 
-        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(file))) {
-            assertThat(wb.getNumberOfSheets()).isEqualTo(1);
+    @Test
+    void exportCanBeLimitedByStatusOrSelection() throws Exception {
+        String a = create("E001", "椅子");
+        create("E002", "桌子");
+        jdbc.update("UPDATE assets SET review_status = 'IN_USE' WHERE asset_code = 'E002'");
+        assertThat(export(Map.of("format", "CSV", "reviewStatuses", List.of("NEW"))).getContentAsString(StandardCharsets.UTF_8))
+                .contains("E001").doesNotContain("E002");
+        assertThat(export(Map.of("format", "CSV", "ids", List.of(a))).getContentAsString(StandardCharsets.UTF_8))
+                .contains("E001").doesNotContain("E002");
+        postJson("/api/v1/assets/export", Map.of("reviewStatuses", List.of("DISPOSED"))).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void photoZipUsesAssetCodesAsNames() throws Exception {
+        String a = create("60109/0003", "椅子");
+        for (int i = 0; i < 2; i++) {
+            perform(multipart("/api/v1/assets/" + a + "/images")
+                    .file(new MockMultipartFile("file", "x.jpg", "image/jpeg", ReviewFlowIntegrationTest.JPEG)))
+                    .andExpect(status().isCreated());
+        }
+        MockHttpServletResponse res = postJson("/api/v1/assets/export/photos", Map.of())
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(fileName(res)).endsWith("_含照片.zip");
+        List<String> names = new ArrayList<>();
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(res.getContentAsByteArray()))) {
+            for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
+                names.add(e.getName());
+            }
+        }
+        assertThat(names).hasSize(3);
+        assertThat(names.get(0)).endsWith(".xlsx");
+        assertThat(names.subList(1, 3)).containsExactly("60109_0003_1.jpg", "60109_0003_2.jpg");
+    }
+
+    @Test
+    void writeOffSheetHasFiveColumnsAndCustomTitle() throws Exception {
+        String a = create("W001", "椅子");
+        String b = create("W002", "桌子");
+        jdbc.update("UPDATE assets SET review_status = 'IN_USE'");
+        jdbc.update("UPDATE assets SET quantity = 10 WHERE asset_code = 'W001'");
+        MockHttpServletResponse res = postJson("/api/v1/assets/export/write-off", Map.of(
+                "title", "ICT計畫 2026/Q4 報銷清單",
+                "items", List.of(Map.of("id", b, "reason", "損壞"),
+                        Map.of("id", a, "quantity", 3, "reason", "超過使用年限且損壞"))))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(fileName(res)).isEqualTo("ICT計畫 2026_Q4 報銷清單.xlsx");
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(res.getContentAsByteArray()))) {
             Sheet s = wb.getSheetAt(0);
-            // 工作表名稱為盤點期別
-            assertThat(s.getSheetName()).isEqualTo("2026Q3");
-            assertThat(s.getRow(0).getCell(0).getStringCellValue()).isEqualTo("駐索馬利蘭技術團2026年財產管理個人清單");
-            assertThat(s.getRow(2).getCell(0).getStringCellValue()).isEqualTo("財產保管人：王小明");
-            assertThat(s.getRow(5).getCell(0).getStringCellValue()).isEqualTo("60107-0035");
-            assertThat(s.getRow(6).getCell(2).getCellType()).isEqualTo(org.apache.poi.ss.usermodel.CellType.STRING);
-            assertThat(s.getRow(7).getCell(7).getStringCellValue()).isEqualTo("小計:");
-            assertThat(s.getRow(7).getCell(10).getNumericCellValue()).isEqualTo(280.0);
+            assertThat(s.getRow(0).getCell(0).getStringCellValue()).isEqualTo("ICT計畫 2026/Q4 報銷清單");
+            assertThat(texts(s.getRow(1))).containsExactly("編號", "物品名稱", "規格", "地點", "報廢原因");
+            assertThat(texts(s.getRow(2))).containsExactly("W002", "桌子", "標準規格", "第一辦公室", "損壞");
+            // 10 張只報銷 3 張：列 3 列，不顯示數量
+            for (int r = 3; r <= 5; r++) {
+                assertThat(texts(s.getRow(r))).containsExactly("W001", "椅子", "標準規格", "第一辦公室", "超過使用年限且損壞");
+            }
+            assertThat(s.getLastRowNum()).isEqualTo(5);
         }
-        // 匯出的檔案可以再匯入
-        upload("匯出_2026Q4.xlsx", file, null, null)
-                .andExpect(jsonPath("$.errorCount").value(0))
-                .andExpect(jsonPath("$.updateCount").value(2));
-
-        body.put("ids", List.of());
-        perform(post("/api/v1/assets/export").contentType(MediaType.APPLICATION_JSON).content(toJson(body)))
-                .andExpect(status().isBadRequest());
+        // 已報銷的資產要先撤回才能重新報銷（規格書第 4.6 節）
+        Map<String, Object> again = Map.of("title", "再一次", "items", List.of(Map.of("id", b, "reason", "遺失")));
+        postJson("/api/v1/assets/export/write-off", again).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("WRITE_OFF_NOT_ALLOWED"));
+        postJson("/api/v1/assets/write-off/withdraw", Map.of("ids", List.of(b))).andExpect(status().isOk());
+        postJson("/api/v1/assets/export/write-off", again).andExpect(status().isOk());
     }
 
     @Test
-    void writeOffExportFollowsTemplateAndCanSaveRemarks() throws Exception {
-        importAndConfirm("清單_2026Q1.xlsx", supervisorWorkbook("王小明", List.of(
-                row("60102-0005", "印表機", "EPSON L382噴墨印表機", "2018", 3, "團部", "臺", "150.00", "財國合發字第1號"),
-                row("60114-0150", "電腦椅", null, "2017", 6, "ICT中心", "張", "40.00", null))));
-        String a = read(perform(get("/api/v1/assets").param("keyword", "60102-0005")), "$.items[0].id");
-        String b = read(perform(get("/api/v1/assets").param("keyword", "60114-0150")), "$.items[0].id");
-        String reason = "報廢原因:超過使用年限且損壞。";
-
-        // 不儲存備註：只影響匯出內容
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("items", List.of());
-        body.put("title", "測試計畫");
-        body.put("year", 2026);
-        body.put("quarter", 1);
-        body.put("saveRemarks", false);
-        String json = toJson(body).replace("\"items\":[]",
-                "\"items\":[{\"id\":\"" + b + "\",\"remarks\":\"" + reason + "\"},{\"id\":\"" + a + "\",\"remarks\":null}]");
-        byte[] file = perform(post("/api/v1/assets/export/write-off").contentType(MediaType.APPLICATION_JSON).content(json))
-                .andExpect(status().isOk())
-                .andExpect(header().string("Content-Disposition",
-                        org.hamcrest.Matchers.containsString("%E5%A0%B1%E9%8A%B7%E6%A0%B8%E7%AE%97.xlsx")))
-                .andReturn().getResponse().getContentAsByteArray();
-        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(file))) {
-            Sheet s = wb.getSheetAt(0);
-            assertThat(s.getRow(0).getCell(0).getStringCellValue()).isEqualTo("測試計畫 2026年Q1");
-            assertThat(s.getRow(1).getCell(0).getStringCellValue()).isEqualTo("報廢物品: ");
-            assertThat(s.getRow(2).getCell(1).getStringCellValue()).isEqualTo("Asset ID");
-            // 依送出的順序；備註 null 時沿用資產目前的備註
-            assertThat(s.getRow(3).getCell(0).getNumericCellValue()).isEqualTo(1.0);
-            assertThat(s.getRow(3).getCell(1).getStringCellValue()).isEqualTo("60114-0150");
-            assertThat(s.getRow(3).getCell(5).getStringCellValue()).isEqualTo(reason);
-            assertThat(s.getRow(4).getCell(2).getStringCellValue()).isEqualTo("印表機");
-            assertThat(s.getRow(4).getCell(3).getStringCellValue()).isEqualTo("EPSON L382噴墨印表機");
-            assertThat(s.getRow(4).getCell(4).getStringCellValue()).isEqualTo("團部");
-            assertThat(s.getRow(4).getCell(5).getStringCellValue()).isEqualTo("財國合發字第1號");
-        }
-        perform(get("/api/v1/assets/" + b)).andExpect(jsonPath("$.description").doesNotExist());
-
-        // 沒送 saveRemarks（舊版 App 在 false 時會省略此欄位）也要能匯出，且不寫回
-        perform(post("/api/v1/assets/export/write-off").contentType(MediaType.APPLICATION_JSON)
-                .content(json.replace(",\"saveRemarks\":false", "")))
+    void writeOffIsLimitedTo5000Items() throws Exception {
+        String a = create("W001", "螺絲");
+        String b = create("W002", "椅子");
+        jdbc.update("UPDATE assets SET review_status = 'IN_USE'");
+        jdbc.update("UPDATE assets SET quantity = 5000 WHERE asset_code = 'W001'");
+        postJson("/api/v1/assets/export/write-off", Map.of("title", "太多", "items", List.of(
+                Map.of("id", a, "reason", "損壞"), Map.of("id", b, "reason", "損壞"))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.details[0].field").value("quantity"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM assets WHERE review_status = 'IN_USE'", Integer.class)).isEqualTo(2);
+        postJson("/api/v1/assets/export/write-off", Map.of("title", "剛好", "items", List.of(Map.of("id", a, "reason", "損壞"))))
                 .andExpect(status().isOk());
-        perform(get("/api/v1/assets/" + b)).andExpect(jsonPath("$.description").doesNotExist());
-
-        // 儲存備註
-        perform(post("/api/v1/assets/export/write-off").contentType(MediaType.APPLICATION_JSON)
-                .content(json.replace("\"saveRemarks\":false", "\"saveRemarks\":true")))
-                .andExpect(status().isOk());
-        perform(get("/api/v1/assets/" + b)).andExpect(jsonPath("$.description").value(reason));
-        perform(get("/api/v1/assets/" + a)).andExpect(jsonPath("$.description").value("財國合發字第1號"));
-
-        // 原本有備註：新備註在前，原本的移到括號內；重複匯出不會再加一次
-        String withA = json.replace("\"remarks\":null", "\"remarks\":\"" + reason + "\"")
-                .replace("\"saveRemarks\":false", "\"saveRemarks\":true");
-        byte[] second = perform(post("/api/v1/assets/export/write-off").contentType(MediaType.APPLICATION_JSON).content(withA))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
-        perform(get("/api/v1/assets/" + a)).andExpect(jsonPath("$.description").value(reason + "(財國合發字第1號)"));
-        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(second))) {
-            // 報銷核算檔案中只放這次填的備註
-            assertThat(wb.getSheetAt(0).getRow(4).getCell(5).getStringCellValue()).isEqualTo(reason);
-        }
-        perform(post("/api/v1/assets/export/write-off").contentType(MediaType.APPLICATION_JSON).content(withA))
-                .andExpect(status().isOk());
-        perform(get("/api/v1/assets/" + a)).andExpect(jsonPath("$.description").value(reason + "(財國合發字第1號)"));
-
-        body.put("quarter", 5);
-        perform(post("/api/v1/assets/export/write-off").contentType(MediaType.APPLICATION_JSON)
-                .content(json.replace("\"quarter\":1", "\"quarter\":5")))
-                .andExpect(status().isBadRequest());
     }
 
     @Test
-    void exportPutsEachCustodianInABlockOnOnePeriodSheet() throws Exception {
-        importAndConfirm("清單A_2026Q3.xlsx", supervisorWorkbook("王小明",
-                List.of(row("A-1", "書櫃", null, "2026", 1, "團部", "個", "20.00", null))));
-        importAndConfirm("清單B_2026Q3.xlsx", supervisorWorkbook("陳大文",
-                List.of(row("B-1", "白板", null, "2026", 9, "ICT中心", "具", "35.00", null))));
-        String a = read(perform(get("/api/v1/assets").param("keyword", "A-1")), "$.items[0].id");
-        String b = read(perform(get("/api/v1/assets").param("keyword", "B-1")), "$.items[0].id");
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("ids", List.of(a, b));
-        body.put("year", 2026);
-        byte[] file = perform(post("/api/v1/assets/export").contentType(MediaType.APPLICATION_JSON).content(toJson(body)))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
-        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(file))) {
-            assertThat(wb.getNumberOfSheets()).isEqualTo(1);
-            Sheet s = wb.getSheetAt(0);
-            assertThat(s.getSheetName()).isEqualTo("2026");
-            assertThat(s.getRow(2).getCell(0).getStringCellValue()).isEqualTo("財產保管人：王小明");
-            // 第一個區塊：0–6 列，空兩列後第二個區塊從第 8 列開始
-            assertThat(s.getRow(8 + 2).getCell(0).getStringCellValue()).isEqualTo("財產保管人：陳大文");
-            assertThat(s.getRow(8 + 5).getCell(0).getStringCellValue()).isEqualTo("B-1");
-        }
-        // 多位保管人的檔案也能再匯入
-        upload("匯出_2026Q4.xlsx", file, null, null)
-                .andExpect(jsonPath("$.errorCount").value(0))
-                .andExpect(jsonPath("$.updateCount").value(2));
+    void anotherUserCannotConfirmMyImport() throws Exception {
+        String t = read(preview("a.xlsx", xlsx(List.of(row("財產編號", "N001", "財產名稱", "椅子")))), "$.token");
+        token = registerAndGetToken("別人");
+        confirm(t, true).andExpect(status().isNotFound());
+        confirm(UUID.randomUUID().toString(), true).andExpect(status().isNotFound());
     }
 
     // ------------------------------------------------------------------
 
-    private record SheetRow(String code, String name, String spec, String year, int month, String location,
-                            String unit, String usd, String remarks) {}
-
-    private static SheetRow row(String code, String name, String spec, String year, int month, String location,
-                                String unit, String usd, String remarks) {
-        return new SheetRow(code, name, spec, year, month, location, unit, usd, remarks);
+    private static Map<String, String> row(String... kv) {
+        Map<String, String> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put(kv[i], kv[i + 1]);
+        }
+        return m;
     }
 
-    /** 與主管清單相同的版面：標題、製表日期、保管人、兩層表頭、資料、小計，另附一個不可匯入的「新增」工作表。 */
-    private static byte[] supervisorWorkbook(String custodian, List<SheetRow> rows) throws Exception {
-        try (XSSFWorkbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            Sheet s = wb.createSheet("ICT計畫");
-            s.createRow(0).createCell(0).setCellValue("駐索馬利蘭技術團2026年財產管理個人清單");
-            s.addMergedRegion(new CellRangeAddress(0, 0, 0, 11));
-            Row r1 = s.createRow(1);
-            r1.createCell(0).setCellValue("製表日期：2026年10月08日");
-            r1.createCell(10).setCellValue("頁次:2/9");
-            s.createRow(2).createCell(0).setCellValue("財產保管人：" + custodian);
-            String[] top = {"財產編號", "財產名稱", "規格及摘要", "購置", null, "購置類型\n經費來源", "放置地點", "單位", "數量", "價值計算", null, "備註"};
-            String[] sub = {null, null, null, "年度", "月份", null, null, null, null, "台幣", "美金", null};
-            Row h1 = s.createRow(3), h2 = s.createRow(4);
-            for (int c = 0; c < 12; c++) {
-                if (top[c] != null) h1.createCell(c).setCellValue(top[c]);
-                if (sub[c] != null) h2.createCell(c).setCellValue(sub[c]);
-            }
-            int r = 5;
-            for (SheetRow x : rows) {
-                Row row = s.createRow(r++);
-                List<Object> v = new ArrayList<>(List.of());
-                v.add(x.code()); v.add(x.name()); v.add(x.spec()); v.add(x.year()); v.add(x.month());
-                v.add("當地採購"); v.add(x.location()); v.add(x.unit()); v.add("1"); v.add(null); v.add(x.usd()); v.add(x.remarks());
-                for (int c = 0; c < v.size(); c++) {
-                    Object o = v.get(c);
-                    if (o instanceof String str) row.createCell(c).setCellValue(str);
-                    else if (o instanceof Integer i) row.createCell(c).setCellValue(i);
-                }
-            }
-            Row total = s.createRow(r);
-            total.createCell(7).setCellValue("小計:");
-            total.createCell(8).setCellValue(rows.size());
+    private static byte[] xlsx(List<Map<String, String>> rows) throws Exception {
+        return xlsx(HEADERS, rows);
+    }
 
-            Sheet add = wb.createSheet("新增");
-            Row ah = add.createRow(2);
-            String[] addHeader = {"財產號碼", "財產名稱", "計畫別", "單價", "匯率", "保管人", "入帳日期", "備註說明", "規格說明", "購入日期", "放置地點"};
-            for (int c = 0; c < addHeader.length; c++) ah.createCell(c).setCellValue(addHeader[c]);
-            Row ar = add.createRow(3);
-            ar.createCell(0).setCellValue(60114);
-            ar.createCell(1).setCellValue("辦公桌");
-            ar.createCell(10).setCellValue("團部");
+    /** 與範例檔相同：工作表1 有表頭，工作表2 為空白。 */
+    private static byte[] xlsx(List<String> headers, List<Map<String, String>> rows) throws Exception {
+        try (XSSFWorkbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet s = wb.createSheet("工作表1");
+            wb.createSheet("工作表2");
+            Row h = s.createRow(0);
+            for (int c = 0; c < headers.size(); c++) {
+                h.createCell(c).setCellValue(headers.get(c));
+            }
+            int r = 1;
+            for (Map<String, String> m : rows) {
+                Row row = s.createRow(r++);
+                m.forEach((k, v) -> row.createCell(headers.indexOf(k)).setCellValue(v));
+            }
             wb.write(out);
             return out.toByteArray();
         }
     }
 
-    private ResultActions upload(String name, byte[] bytes, Integer year, Integer quarter) throws Exception {
-        return upload(name, bytes, year, quarter, null);
+    private static List<String> texts(Row row) {
+        List<String> out = new ArrayList<>();
+        row.forEach(c -> out.add(c.getStringCellValue()));
+        return out;
     }
 
-    private ResultActions upload(String name, byte[] bytes, Integer year, Integer quarter, String mission) throws Exception {
-        var req = multipart("/api/v1/assets/import/preview")
-                .file(new MockMultipartFile("file", name, "application/octet-stream", bytes));
-        if (year != null) req.param("year", year.toString());
-        if (quarter != null) req.param("quarter", quarter.toString());
-        if (mission != null) req.param("techMission", mission);
-        // Spring 7 起 multipart 的 builder 不再繼承 MockHttpServletRequestBuilder，直接加上 Token
+    private static String fileName(MockHttpServletResponse res) {
+        String h = res.getHeader("Content-Disposition");
+        return URLDecoder.decode(h.substring(h.indexOf("filename*=UTF-8''") + 17).replace("+", "%2B"), StandardCharsets.UTF_8);
+    }
+
+    private String create(String code, String name) throws Exception {
+        return read(postJson("/api/v1/assets", assetBody(code, name, custodian, location)).andExpect(status().isCreated()), "$.id");
+    }
+
+    private ResultActions preview(String name, byte[] bytes) throws Exception {
+        return perform(multipart("/api/v1/assets/import/preview").file(new MockMultipartFile("file", name, null, bytes)));
+    }
+
+    private ResultActions confirm(String t, boolean overwrite) throws Exception {
+        return perform(post("/api/v1/assets/import/" + t + "/confirm").param("overwritePending", String.valueOf(overwrite)));
+    }
+
+    private MockHttpServletResponse export(Map<String, Object> body) throws Exception {
+        return postJson("/api/v1/assets/export", body).andExpect(status().isOk()).andReturn().getResponse();
+    }
+
+    private ResultActions perform(AbstractMockHttpServletRequestBuilder<?> req) throws Exception {
         req.header("Authorization", "Bearer " + token);
         return mvc.perform(req);
     }
 
-    private void importAndConfirm(String name, byte[] bytes) throws Exception {
-        String t = read(upload(name, bytes, null, null).andExpect(jsonPath("$.errorCount").value(0)), "$.token");
-        perform(post("/api/v1/assets/import/" + t + "/confirm")).andExpect(status().isOk());
-    }
-
-    private int count(String sql) {
-        return jdbc.queryForObject(sql, Integer.class);
-    }
-
-    private ResultActions perform(MockHttpServletRequestBuilder req) throws Exception {
-        return mvc.perform(bearer(req, token));
+    private ResultActions postJson(String url, Map<?, ?> body) throws Exception {
+        return perform(post(url).contentType(MediaType.APPLICATION_JSON).content(toJson(body)));
     }
 }

@@ -4,6 +4,7 @@ import icdf.sndc.ims.asset.AssetDtos.AssetResponse;
 import icdf.sndc.ims.asset.CountSummary;
 import icdf.sndc.ims.asset.DuplicateItem;
 import icdf.sndc.ims.asset.ExpiryStatus;
+import icdf.sndc.ims.asset.ReviewStatus;
 import icdf.sndc.ims.common.RefDto;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -34,10 +35,10 @@ public final class AgentDtos {
 
     /** 已驗證並解析為實際 ID 的查詢條件；App 可直接套用到清單。 */
     public record AgentFilters(
-            String keyword, String assetCode, String itemName, String techMission, String color,
+            String keyword, String assetCode, String itemName, String techMission,
             RefDto location, RefDto custodian, ExpiryStatus expiryStatus,
             LocalDate purchasedFrom, LocalDate purchasedTo, LocalDate expiresFrom, LocalDate expiresTo,
-            Integer minQuantity, Integer year, Integer quarter, List<String> itemNames) {}
+            Integer minQuantity, List<String> itemNames, ReviewStatus reviewStatus) {}
 
     public record AssetBrief(UUID id, String assetCode, String itemName, int quantity,
                              String location, String custodian, LocalDate expectedExpiryDate) {

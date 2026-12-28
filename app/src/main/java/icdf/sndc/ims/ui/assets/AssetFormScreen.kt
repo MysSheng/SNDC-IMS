@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -31,7 +32,7 @@ import icdf.sndc.ims.ui.common.ErrorText
 import icdf.sndc.ims.ui.common.PrimaryButton
 import icdf.sndc.ims.ui.common.tr
 
-/** 新增／修改資產（規格書 v1.3 第 4.2 節欄位）。標 * 者為必填。 */
+/** 新增／修改資產，欄位與順序同 ICDF 資產檔的 29 欄。標 * 者為必填。 */
 @Composable
 fun AssetFormScreen(viewModel: AssetFormViewModel, onBack: () -> Unit, onSaved: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -57,46 +58,54 @@ fun AssetFormScreen(viewModel: AssetFormViewModel, onBack: () -> Unit, onSaved: 
             return@Column
         }
 
-        FormField(tr("編號 *", "Asset code *"), state.assetCode, Field.CODE, state.errors, enabled, viewModel::update)
-        FormField(tr("名稱 *（例如：印表機）", "Name * (e.g. printer)"), state.itemName, Field.NAME, state.errors, enabled, viewModel::update)
-        FormField(tr("所屬技術團 *", "Technical mission *"), state.techMission, Field.MISSION, state.errors, enabled, viewModel::update)
-        DatePickerField(tr("購置日期 *", "Purchase date *"), state.purchaseDate, state.errors[Field.DATE], enabled, viewModel::selectPurchaseDate)
-        SelectField(tr("存放位置 *", "Location *"), state.location, state.errors[Field.LOCATION], enabled) { picker = Field.LOCATION }
-        SelectField(tr("保管人 *", "Custodian *"), state.custodian, state.errors[Field.CUSTODIAN], enabled) { picker = Field.CUSTODIAN }
-        FormField(tr("數量 *", "Quantity *"), state.quantity, Field.QUANTITY, state.errors, enabled, viewModel::update,
-            keyboardType = KeyboardType.Number)
-        FormField(tr("規格及摘要", "Specification"), state.specification, Field.SPEC, state.errors, enabled, viewModel::update, singleLine = false)
-        FormField(tr("單位（例如：臺、具、套）", "Unit (e.g. set, piece)"), state.unit, Field.UNIT, state.errors, enabled, viewModel::update)
-        FormField(tr("購置類型／經費來源（例如：當地採購）", "Acquisition type / funding (e.g. local purchase)"), state.acquisitionType, Field.ACQUISITION, state.errors, enabled, viewModel::update)
-        FormField(tr("價值（美金）", "Value (USD)"), state.valueUsd, Field.USD, state.errors, enabled, viewModel::update,
-            keyboardType = KeyboardType.Decimal)
-        FormField(tr("價值（台幣）", "Value (TWD)"), state.valueTwd, Field.TWD, state.errors, enabled, viewModel::update,
-            keyboardType = KeyboardType.Decimal)
-        FormField(tr("使用年限（年，選填；未填則不計算到期日）", "Useful life (years, optional; no expiry if empty)"), state.usefulLifeYears, Field.LIFE, state.errors, enabled,
-            viewModel::update, keyboardType = KeyboardType.Decimal, placeholder = "5")
-        FormField(tr("顏色", "Color"), state.color, Field.COLOR, state.errors, enabled, viewModel::update)
-        FormField(tr("備註", "Remarks"), state.description, Field.NOTE, state.errors, enabled, viewModel::update, singleLine = false)
-
-        if (state.existingPeriods.isNotEmpty()) {
-            Text(tr("目前所屬盤點期別：", "Current periods: ") + state.existingPeriods.joinToString("、"), style = MaterialTheme.typography.bodySmall)
+        Field.ALL.forEach { spec ->
+            val label = spec.label + if (spec.key in state.required) " *" else ""
+            val value = state.value(spec.key)
+            val error = state.errors[spec.key]
+            when (spec.kind) {
+                FieldKind.LOCATION -> SelectField(label, state.location, error, enabled) { picker = Field.LOCATION }
+                FieldKind.CUSTODIAN -> SelectField(label, state.custodian, error, enabled) { picker = Field.CUSTODIAN }
+                FieldKind.DATE -> DatePickerField(
+                    label, value, error, enabled,
+                    onSelect = { viewModel.update(spec.key, AssetFormat.formatDate(it)) },
+                    onClear = if (spec.key in state.required) null else { { viewModel.update(spec.key, "") } },
+                )
+                FieldKind.CHOICE -> ChoiceField(label, value, spec.choices.map { it to it }, error, enabled) { viewModel.update(spec.key, it) }
+                FieldKind.YES_NO -> ChoiceField(
+                    label, Field.yesNo(value), listOf(Field.YES, Field.NO).map { it to Field.yesNo(it) }, error, enabled,
+                ) { viewModel.update(spec.key, it) }
+                else -> {
+                    FormField(
+                        label, value, spec.key, state.errors, enabled, viewModel::update,
+                        keyboardType = when (spec.kind) {
+                            FieldKind.QUANTITY -> KeyboardType.Number
+                            FieldKind.MONEY, FieldKind.RATE, FieldKind.LIFE -> KeyboardType.Decimal
+                            else -> KeyboardType.Text
+                        },
+                        singleLine = spec.kind != FieldKind.LONG_TEXT,
+                    )
+                    // 常用內容：點選即可帶入，也可以自行輸入
+                    val suggestions = spec.choices.filter { it != value }
+                    if (suggestions.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            suggestions.forEach { s ->
+                                AssistChip(onClick = { viewModel.update(spec.key, s) }, label = { Text(s) }, enabled = enabled)
+                            }
+                        }
+                    }
+                }
+            }
         }
-        Text(if (state.isEdit) tr("再加入一個盤點期別（選填）", "Add to another period (optional)") else tr("盤點期別（選填）", "Inventory period (optional)"), style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val thisYear = java.time.LocalDate.now().year
-            LabeledDropdown(
-                text = state.periodYear?.let { tr("$it 年", "$it") } ?: tr("不加入", "None"),
-                options = listOf<Pair<Int?, String>>(null to tr("不加入", "None")) +
-                    ((thisYear + 1) downTo (thisYear - 10)).map { it to tr("$it 年", "$it") },
-                enabled = enabled,
-                onSelect = viewModel::setPeriodYear,
-                modifier = Modifier.weight(1f),
+
+        if (state.isEdit) {
+            Text(
+                tr("照片與存放位置請在資產詳情頁或清單調整，不會影響審核狀態。", "Change photos and the stored office from the asset page or the list; they do not affect the review status."),
+                style = MaterialTheme.typography.bodySmall,
             )
-            LabeledDropdown(
-                text = state.periodQuarter?.let { "Q$it" } ?: tr("季度", "Quarter"),
-                options = (1..4).map { it to tr("Q$it（第 $it 季）", "Q$it") },
-                enabled = enabled && state.periodYear != null,
-                onSelect = viewModel::setPeriodQuarter,
-                modifier = Modifier.weight(1f),
+        } else {
+            PhotoSection(
+                photos = state.photos.map { it.item }, canEdit = true, busy = state.saving,
+                onAdd = { viewModel.addPhotos(it) }, onRemove = { viewModel.removePhoto(it) },
             )
         }
 
@@ -110,10 +119,10 @@ fun AssetFormScreen(viewModel: AssetFormViewModel, onBack: () -> Unit, onSaved: 
 
     when (picker) {
         Field.LOCATION -> OptionPickerDialog(
-            title = tr("選擇存放位置", "Select location"),
+            title = tr("選擇放置地點", "Select location"),
             options = state.locations,
             selected = state.location,
-            addLabel = tr("新增存放位置名稱", "New location name"),
+            addLabel = tr("新增放置地點名稱", "New location name"),
             onSelect = { viewModel.selectLocation(it); picker = null },
             onAdd = { viewModel.addLocation(it); picker = null },
             onDismiss = { picker = null },
@@ -162,7 +171,6 @@ private fun FormField(
     enabled: Boolean,
     onChange: (String, String) -> Unit,
     keyboardType: KeyboardType = KeyboardType.Text,
-    placeholder: String? = null,
     singleLine: Boolean = true,
 ) {
     val error = errors[field]
@@ -170,7 +178,6 @@ private fun FormField(
         value = value,
         onValueChange = { onChange(field, it) },
         label = { Text(label) },
-        placeholder = if (placeholder != null) { { Text(placeholder) } } else null,
         isError = error != null,
         supportingText = { if (error != null) Text(error) },
         singleLine = singleLine,

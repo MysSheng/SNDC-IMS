@@ -3,9 +3,11 @@ package icdf.sndc.ims.user;
 import icdf.sndc.ims.common.BaseEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 
-/** App 登入帳號。第一版不設角色（規格書第 3.5 節）。註冊／登入於 Phase 2 實作。 */
+/** App 登入帳號。註冊需要團部通行碼，因此註冊的帳號都是 ADMIN。 */
 @Entity
 @Table(name = "users")
 public class User extends BaseEntity {
@@ -17,6 +19,10 @@ public class User extends BaseEntity {
     @Column(name = "pin_hash", nullable = false, length = 100)
     private String pinHash;
 
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private Role role = Role.ADMIN;
+
     protected User() {}
 
     public User(String username, String pinHash) {
@@ -26,4 +32,5 @@ public class User extends BaseEntity {
 
     public String getUsername() { return username; }
     public String getPinHash() { return pinHash; }
+    public Role getRole() { return role; }
 }

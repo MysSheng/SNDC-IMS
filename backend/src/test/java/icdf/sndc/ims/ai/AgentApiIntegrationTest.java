@@ -123,6 +123,42 @@ class AgentApiIntegrationTest extends ApiTestSupport {
     }
 
     @Test
+    void reviewedAssetsCannotBeDeleted() throws Exception {
+        jdbc.update("UPDATE assets SET review_status = 'IN_USE' WHERE asset_code <> '60109-0001'");
+        nextOutput = plan("DELETE", filters("custodianName", "劉正正"), null);
+        ResultActions r = ask("刪掉劉正正的資產")
+                .andExpect(jsonPath("$.pendingAction.targets.length()").value(1))
+                .andExpect(jsonPath("$.pendingAction.targets[0].assetCode").value("60109-0001"));
+        assertThat(read(r, "$.reply")).contains("報銷");
+
+        // 確認前狀態已改變：不刪除
+        setReviewStatus("IN_USE");
+        mvc.perform(bearer(post("/api/v1/ai/actions/" + read(r, "$.pendingAction.id") + "/confirm"), token))
+                .andExpect(status().isOk());
+        assertThat(activeCount()).isEqualTo(5);
+
+        ask("刪掉劉正正的資產").andExpect(jsonPath("$.pendingAction").doesNotExist());
+    }
+
+    @Test
+    void guestCanSearchButSeesNoPriceOrCustodianAndCannotChange() throws Exception {
+        token = guestToken();
+        nextOutput = plan("SEARCH", filters("itemName", "冷氣"), null);
+        ask("冷氣在哪裡")
+                .andExpect(jsonPath("$.totalResults").value(2))
+                .andExpect(jsonPath("$.results[0].unitPrice").doesNotExist())
+                .andExpect(jsonPath("$.results[0].manager").doesNotExist());
+        nextOutput = plan("SEARCH", filters("custodianName", "陳小華"), null);
+        String reply = read(ask("找陳小華的東西").andExpect(jsonPath("$.intent").value("CLARIFY")), "$.reply");
+        assertThat(reply).doesNotContain("劉正正").doesNotContain("李大維");
+        for (String intent : new String[]{"DELETE", "UPDATE"}) {
+            nextOutput = plan(intent, filters("itemName", "冷氣"), changes("itemName", "x"));
+            ask("改掉").andExpect(jsonPath("$.intent").value("UNSUPPORTED"))
+                    .andExpect(jsonPath("$.pendingAction").doesNotExist());
+        }
+    }
+
+    @Test
     void anotherUserCannotConfirmMyAction() throws Exception {
         nextOutput = plan("DELETE", filters("custodianName", "劉正正"), null);
         String actionId = read(ask("刪掉劉正正的資產"), "$.pendingAction.id");
@@ -227,15 +263,8 @@ class AgentApiIntegrationTest extends ApiTestSupport {
     }
 
     private void createAsset(String code, String name, String custodian, LocalDate purchase) throws Exception {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("assetCode", code);
-        m.put("itemName", name);
-        m.put("techMission", "駐索馬利蘭技術團");
+        Map<String, Object> m = assetBody(code, name, custodian, office1);
         m.put("purchaseDate", purchase.toString());
-        m.put("usefulLifeYears", 5);
-        m.put("managerId", custodian);
-        m.put("locationId", office1);
-        m.put("quantity", 1);
         postAuthed("/api/v1/assets", m);
     }
 
@@ -247,10 +276,10 @@ class AgentApiIntegrationTest extends ApiTestSupport {
         return jdbc.queryForObject("SELECT item_name FROM assets WHERE asset_code = ?", String.class, code);
     }
 
-    private static final List<String> FILTER_KEYS = List.of("keyword", "assetCode", "itemName", "techMission", "color",
+    private static final List<String> FILTER_KEYS = List.of("keyword", "assetCode", "itemName", "techMission",
             "locationName", "custodianName", "expiryStatus", "purchasedFrom", "purchasedTo", "expiresFrom", "expiresTo",
-            "minQuantity", "year", "quarter", "itemNames");
-    private static final List<String> CHANGE_KEYS = List.of("assetCode", "itemName", "techMission", "color",
+            "minQuantity", "itemNames", "reviewStatus");
+    private static final List<String> CHANGE_KEYS = List.of("assetCode", "itemName", "techMission",
             "description", "locationName", "custodianName", "purchaseDate", "usefulLifeYears", "quantity",
             "specification", "unit");
 

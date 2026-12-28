@@ -42,6 +42,25 @@ fun SelectField(label: String, value: RefDto?, error: String?, enabled: Boolean,
     }
 }
 
+/** 只能從固定選項中選一個的欄位；options 為（值, 顯示文字）。 */
+@Composable
+fun ChoiceField(
+    label: String,
+    text: String,
+    options: List<Pair<String, String>>,
+    error: String?,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        LabeledDropdown(text.ifBlank { tr("點選以選擇", "Tap to select") }, options, enabled, onSelect, Modifier.fillMaxWidth())
+        if (error != null) {
+            Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 /** 選擇既有項目，或輸入名稱新增一個（新增會立即寫入後端）。 */
 @Composable
 fun OptionPickerDialog(

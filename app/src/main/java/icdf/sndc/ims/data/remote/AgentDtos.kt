@@ -16,7 +16,6 @@ data class AgentFiltersDto(
     val assetCode: String? = null,
     val itemName: String? = null,
     val techMission: String? = null,
-    val color: String? = null,
     val location: RefDto? = null,
     val custodian: RefDto? = null,
     val expiryStatus: String? = null,
@@ -25,10 +24,10 @@ data class AgentFiltersDto(
     val expiresFrom: String? = null,
     val expiresTo: String? = null,
     val minQuantity: Int? = null,
-    val year: Int? = null,
-    val quarter: Int? = null,
     /** 小管家把「椅子／chair」對應到的實際名稱（完全符合其中任一個）。 */
     val itemNames: List<String>? = null,
+    /** NEW／IN_USE／MODIFIED／DISPOSED。 */
+    val reviewStatus: String? = null,
 )
 
 @Serializable

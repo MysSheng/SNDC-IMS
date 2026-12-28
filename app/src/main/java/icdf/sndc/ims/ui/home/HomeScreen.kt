@@ -20,17 +20,18 @@ import icdf.sndc.ims.ui.common.tr
 
 /** 規格書第 8.2 節：登入後顯示兩個系統入口。 */
 @Composable
-fun HomeScreen(username: String, onOpenSmartOffice: () -> Unit, onOpenNavigation: () -> Unit, onLogout: () -> Unit) {
+fun HomeScreen(username: String, isAdmin: Boolean, onOpenSmartOffice: () -> Unit, onOpenNavigation: () -> Unit, onLogout: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("你好，$username", "Hello, $username"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            Text(if (isAdmin) tr("你好，$username", "Hello, $username") else tr("檢視模式", "View only"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             LanguageToggle()
-            TextButton(onClick = onLogout) { Text(tr("登出", "Log out")) }
+            TextButton(onClick = onLogout) { Text(if (isAdmin) tr("登出", "Log out") else tr("管理者登入", "Log in")) }
         }
-        EntryCard(tr("智慧辦公室管理系統", "Smart Office"), tr("資產清冊：新增、查詢、修改、刪除", "Asset register: create, search, edit, delete"), onOpenSmartOffice)
+        EntryCard(tr("智慧辦公室管理系統", "Smart Office"), if (isAdmin) tr("資產清冊：新增、查詢、修改、報銷、匯入匯出", "Asset register: create, search, edit, write off, import and export")
+            else tr("查詢資產", "Browse assets"), onOpenSmartOffice)
         EntryCard(tr("智慧導航系統", "Smart Navigation"), tr("選擇地點，查看樓層平面圖", "Choose a location to view its floor plans"), onOpenNavigation)
     }
 }

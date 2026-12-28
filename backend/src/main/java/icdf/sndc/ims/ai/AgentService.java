@@ -15,6 +15,7 @@ import icdf.sndc.ims.asset.AssetService;
 import icdf.sndc.ims.asset.CountSummary;
 import icdf.sndc.ims.asset.DuplicateItem;
 import icdf.sndc.ims.asset.ExpiryStatus;
+import icdf.sndc.ims.asset.ReviewStatus;
 import icdf.sndc.ims.common.ApiException;
 import icdf.sndc.ims.common.PageResponse;
 import icdf.sndc.ims.common.RefDto;
@@ -58,7 +59,9 @@ public class AgentService {
     static final int MAX_UPDATE_TARGETS = 50;
 
     private static final String HELP = "我可以幫你查詢資產、統計數量與重複品項，也可以修改或刪除資產（執行前會請你確認）。"
-            + "新增資產請使用右上角「CRUD → 新增資產」手動建立。";
+            + "新增資產請到資產清單手動建立；已審核的資產要移除時請使用報銷。";
+    private static final String VIEWER_HELP = "我可以幫你查詢資產、統計數量與重複品項。";
+    private static final String VIEWER_READ_ONLY = "目前是免登入檢視，只能查詢資產。新增、修改或刪除請先登入管理者帳號。";
 
     private final LlmClient llm;
     private final ObjectMapper mapper;
@@ -94,7 +97,7 @@ public class AgentService {
     // 對話
     // ==================================================================
 
-    public AgentResponse handle(UUID userId, AgentRequest req) {
+    public AgentResponse handle(UUID userId, boolean admin, AgentRequest req) {
         LocalDate today = LocalDate.now(clock);
         List<LlmClient.Turn> turns = new ArrayList<>();
         if (req.history() != null) {
@@ -115,22 +118,22 @@ public class AgentService {
         String intent = plan.intent() == null ? "" : plan.intent();
         try {
             return switch (intent) {
-                case "SEARCH" -> search(plan);
-                case "COUNT" -> count(plan);
+                case "SEARCH" -> search(plan, admin);
+                case "COUNT" -> count(plan, admin);
                 case "DUPLICATES" -> duplicates();
-                case "DELETE" -> planDelete(userId, plan);
-                case "UPDATE" -> planUpdate(userId, plan);
+                case "DELETE" -> admin ? planDelete(userId, plan) : AgentResponse.text("UNSUPPORTED", VIEWER_READ_ONLY);
+                case "UPDATE" -> admin ? planUpdate(userId, plan) : AgentResponse.text("UNSUPPORTED", VIEWER_READ_ONLY);
                 case "CLARIFY" -> AgentResponse.text("CLARIFY", blankToDefault(plan.clarificationQuestion(),
-                        "可以再說明得更具體一點嗎？例如保管人、存放位置或資產名稱。"));
-                default -> AgentResponse.text("UNSUPPORTED", HELP);
+                        "可以再說明得更具體一點嗎？例如保管人、放置地點或資產名稱。"));
+                default -> AgentResponse.text("UNSUPPORTED", admin ? HELP : VIEWER_HELP);
             };
         } catch (Clarify c) {
             return AgentResponse.text("CLARIFY", c.getMessage());
         }
     }
 
-    private AgentResponse search(AgentPlan plan) {
-        Resolved r = resolve(plan.filters());
+    private AgentResponse search(AgentPlan plan, boolean admin) {
+        Resolved r = resolve(plan.filters(), admin);
         PageResponse<AssetResponse> page = assets.search(r.query(), 0, MAX_SEARCH_RESULTS, null);
         String reply;
         if (page.totalItems() == 0) {
@@ -141,12 +144,13 @@ public class AgentService {
                 reply += "以下列出前 " + MAX_SEARCH_RESULTS + " 筆，按「在清單中顯示」可查看全部。";
             }
         }
-        return new AgentResponse("SEARCH", reply, reply, r.filters(), page.items(), page.totalItems(),
+        List<AssetResponse> items = admin ? page.items() : page.items().stream().map(AssetResponse::forViewer).toList();
+        return new AgentResponse("SEARCH", reply, reply, r.filters(), items, page.totalItems(),
                 null, null, null);
     }
 
-    private AgentResponse count(AgentPlan plan) {
-        Resolved r = resolve(plan.filters());
+    private AgentResponse count(AgentPlan plan, boolean admin) {
+        Resolved r = resolve(plan.filters(), admin);
         CountSummary s = assets.countSummary(r.query());
         // 有 itemNames 時名稱已列在條件說明中，不重複
         String subject = r.query().itemNames() != null ? "符合條件的資產"
@@ -172,29 +176,42 @@ public class AgentService {
     }
 
     private AgentResponse planDelete(UUID userId, AgentPlan plan) {
-        Resolved r = resolve(plan.filters());
+        Resolved r = resolve(plan.filters(), true);
         if (!r.query().hasAnyCondition()) {
-            throw new Clarify("要刪除哪些資產呢？請說明條件，例如保管人、存放位置或編號。");
+            throw new Clarify("要刪除哪些資產呢？請說明條件，例如保管人、放置地點或編號。");
         }
-        PageResponse<AssetResponse> page = assets.search(r.query(), 0, MAX_DELETE_TARGETS, "assetCode,asc");
-        if (page.totalItems() == 0) {
+        // 只有「新增」可以直接刪除；其他資產要經 ICDF 審核，一律走報銷
+        long total = assets.countSummary(r.query()).recordCount();
+        if (total == 0) {
             String reply = "沒有符合條件的資產" + cond(r) + "，所以沒有需要刪除的項目。";
             return new AgentResponse("DELETE", reply, reply, r.filters(), List.of(), 0L, null, null, null);
+        }
+        boolean mayDelete = r.query().reviewStatus() == null || r.query().reviewStatus() == ReviewStatus.NEW;
+        PageResponse<AssetResponse> page = mayDelete
+                ? assets.search(r.query().withReviewStatus(ReviewStatus.NEW), 0, MAX_DELETE_TARGETS, "assetCode,asc")
+                : null;
+        if (page == null || page.totalItems() == 0) {
+            PageResponse<AssetResponse> matched = assets.search(r.query(), 0, MAX_SEARCH_RESULTS, "assetCode,asc");
+            String reply = "符合條件的 " + total + " 筆資產" + cond(r)
+                    + "都不是「新增」狀態，不能直接刪除。請在資產清單勾選後使用「報銷」。";
+            return new AgentResponse("DELETE", reply, reply, r.filters(), matched.items(), total, null, null, null);
         }
         if (page.totalItems() > MAX_DELETE_TARGETS) {
             throw new Clarify("符合條件的資產有 " + page.totalItems() + " 筆，超過一次可刪除的上限 "
                     + MAX_DELETE_TARGETS + " 筆，請縮小範圍。");
         }
+        long skipped = total - page.totalItems();
         List<UUID> ids = page.items().stream().map(AssetResponse::id).toList();
         PendingAction a = pending.create(userId, PendingActionStore.Type.DELETE, ids, null);
-        String reply = "請確認是否要刪除以下 " + ids.size() + " 筆資產" + cond(r) + "。";
+        String reply = "請確認是否要刪除以下 " + ids.size() + " 筆新增的資產" + cond(r) + "。"
+                + (skipped > 0 ? "另有 " + skipped + " 筆已審核過，不能直接刪除，請改用「報銷」。" : "");
         PendingActionDto dto = new PendingActionDto(a.id(), "DELETE", reply,
                 page.items().stream().map(AssetBrief::from).toList(), Map.of(), a.expiresAt());
         return new AgentResponse("DELETE", reply, reply, r.filters(), page.items(), page.totalItems(), null, null, dto);
     }
 
     private AgentResponse planUpdate(UUID userId, AgentPlan plan) {
-        Resolved r = resolve(plan.filters());
+        Resolved r = resolve(plan.filters(), true);
         if (!r.query().hasAnyCondition()) {
             throw new Clarify("要修改哪一筆資產呢？請提供編號或其他條件。");
         }
@@ -212,6 +229,9 @@ public class AgentService {
         if (page.totalItems() > MAX_UPDATE_TARGETS) {
             throw new Clarify("符合條件的資產有 " + page.totalItems() + " 筆，超過一次可修改的上限 "
                     + MAX_UPDATE_TARGETS + " 筆，請縮小範圍。");
+        }
+        if (page.items().stream().anyMatch(a -> a.reviewStatus() == ReviewStatus.DISPOSED)) {
+            throw new Clarify("符合條件的資產中有「已報銷」的紀錄，必須先撤回報銷才能修改。請加上其他條件，例如「使用中」。");
         }
         if (changes.assetCode() != null && page.totalItems() > 1) {
             throw new Clarify("編號必須唯一，一次只能修改一筆資產的編號。符合條件的有 " + page.totalItems() + " 筆，請指定其中一筆。");
@@ -240,11 +260,14 @@ public class AgentService {
         List<AssetResponse> current = new ArrayList<>();
         int missing = 0;
         for (UUID id : a.targetIds()) {
-            Optional<AssetResponse> found = assets.findActive(id);
+            // 確認前狀態可能已改變：「新增」以外不可刪除、「已報銷」不可修改
+            Optional<AssetResponse> found = assets.findActive(id).filter(
+                    r -> a.type() == PendingActionStore.Type.DELETE ? r.reviewStatus() == ReviewStatus.NEW
+                            : r.reviewStatus() != ReviewStatus.DISPOSED);
             if (found.isPresent()) {
                 current.add(found.get());
             } else {
-                missing++;   // 確認前已被其他人刪除
+                missing++;
             }
         }
         String reply;
@@ -272,7 +295,7 @@ public class AgentService {
             reply = "已修改 " + current.size() + " 筆資產。";
         }
         if (missing > 0) {
-            reply += "另有 " + missing + " 筆在確認前已被刪除，已略過。";
+            reply += "另有 " + missing + " 筆在確認前已被刪除或狀態已改變，已略過。";
         }
         pending.remove(actionId);
         return AgentResponse.text("DONE", reply);
@@ -286,17 +309,16 @@ public class AgentService {
     // 驗證與解析
     // ==================================================================
 
-    private Resolved resolve(AgentPlan.Filters f) {
+    private Resolved resolve(AgentPlan.Filters f, boolean admin) {
         if (f == null) {
             f = new AgentPlan.Filters(null, null, null, null, null, null, null, null, null, null, null, null, null,
-                    null, null, null);
+                    null);
         }
         List<String> desc = new ArrayList<>();
         String keyword = TextNormalizer.normalize(f.keyword());
         String assetCode = TextNormalizer.normalize(f.assetCode());
         String itemName = TextNormalizer.normalize(f.itemName());
         String techMission = TextNormalizer.normalize(f.techMission());
-        String color = TextNormalizer.normalize(f.color());
         if (keyword != null) desc.add("關鍵字「" + keyword + "」");
         if (assetCode != null) desc.add("編號 " + assetCode);
         if (itemName != null) desc.add("名稱含「" + itemName + "」");
@@ -304,16 +326,18 @@ public class AgentService {
                 .map(TextNormalizer::normalize).filter(java.util.Objects::nonNull).distinct().limit(50).toList();
         if (itemNames != null && itemNames.isEmpty()) itemNames = null;
         if (itemNames != null) desc.add("名稱：" + String.join("、", itemNames));
-        if (techMission != null) desc.add("技術團：" + techMission);
-        if (color != null) desc.add("顏色：" + color);
+        if (techMission != null) desc.add("駐團名稱：" + techMission);
 
         RefDto location = null;
         if (TextNormalizer.normalize(f.locationName()) != null) {
-            location = match(f.locationName(), locations.list().stream().map(l -> new RefDto(l.id(), l.name())).toList(), "存放位置");
+            location = match(f.locationName(), locations.list().stream().map(l -> new RefDto(l.id(), l.name())).toList(), "放置地點");
             desc.add("位置：" + location.name());
         }
         RefDto custodian = null;
         if (TextNormalizer.normalize(f.custodianName()) != null) {
+            if (!admin) {
+                throw new Clarify("免登入檢視不能以保管人查詢。可以改用名稱、編號或放置地點。");
+            }
             custodian = match(f.custodianName(), managers.list().stream().map(m -> new RefDto(m.id(), m.displayName())).toList(), "保管人");
             desc.add("保管人：" + custodian.name());
         }
@@ -332,27 +356,28 @@ public class AgentService {
         }
         LocalDate purchasedFrom = date(f.purchasedFrom()), purchasedTo = date(f.purchasedTo());
         LocalDate expiresFrom = date(f.expiresFrom()), expiresTo = date(f.expiresTo());
-        if (purchasedFrom != null || purchasedTo != null) desc.add("購置日期 " + range(purchasedFrom, purchasedTo));
+        if (purchasedFrom != null || purchasedTo != null) desc.add("購買日期 " + range(purchasedFrom, purchasedTo));
         if (expiresFrom != null || expiresTo != null) desc.add("到期日 " + range(expiresFrom, expiresTo));
         Integer minQuantity = f.minQuantity();
         if (minQuantity != null) {
             if (minQuantity < 1) throw new Clarify("數量條件需要是 1 以上的整數，可以再確認一下嗎？");
             desc.add("數量 ≥ " + minQuantity);
         }
-        Integer year = f.year(), quarter = f.quarter();
-        if (quarter != null && year == null) {
-            throw new Clarify("請問是哪一年的第 " + quarter + " 季清單？");
+        ReviewStatus reviewStatus = null;
+        if (TextNormalizer.normalize(f.reviewStatus()) != null) {
+            try {
+                reviewStatus = ReviewStatus.valueOf(f.reviewStatus().strip());
+            } catch (IllegalArgumentException e) {
+                throw new Clarify("請問你指的是「新增」、「使用中」、「已修改」還是「已報銷」的資產？");
+            }
+            desc.add("審核狀態：" + reviewStatus.label());
         }
-        if (year != null && (year < 2000 || year > 2999 || (quarter != null && (quarter < 1 || quarter > 4)))) {
-            throw new Clarify("盤點期別需要是 2000–2999 年的第 1–4 季，可以再確認一下嗎？");
-        }
-        if (year != null) desc.add("盤點期別 " + year + (quarter == null ? " 年" : "Q" + quarter));
-        AssetQuery q = new AssetQuery(keyword, assetCode, itemName, techMission, color,
+        AssetQuery q = new AssetQuery(keyword, assetCode, itemName, techMission,
                 custodian == null ? null : custodian.id(), location == null ? null : location.id(),
-                expiry, purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, year, quarter, itemNames,
-                null, false);
-        AgentFilters filters = new AgentFilters(keyword, assetCode, itemName, techMission, color, location, custodian,
-                expiry, purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, year, quarter, itemNames);
+                expiry, purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, itemNames,
+                null, false, reviewStatus);
+        AgentFilters filters = new AgentFilters(keyword, assetCode, itemName, techMission, location, custodian,
+                expiry, purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, itemNames, reviewStatus);
         return new Resolved(q, filters, String.join("、", desc));
     }
 
@@ -360,22 +385,20 @@ public class AgentService {
         String assetCode = TextNormalizer.normalize(c.assetCode());
         String itemName = TextNormalizer.normalize(c.itemName());
         String techMission = TextNormalizer.normalize(c.techMission());
-        String color = TextNormalizer.normalize(c.color());
         String description = TextNormalizer.normalize(c.description());
         String specification = TextNormalizer.normalize(c.specification());
         String unit = TextNormalizer.normalize(c.unit());
         if (assetCode != null) display.put("編號", assetCode);
         if (itemName != null) display.put("名稱", itemName);
-        if (techMission != null) display.put("所屬技術團", techMission);
-        if (color != null) display.put("顏色", color);
+        if (techMission != null) display.put("駐團名稱", techMission);
         if (description != null) display.put("備註", description);
-        if (specification != null) display.put("規格及摘要", specification);
+        if (specification != null) display.put("規格", specification);
         if (unit != null) display.put("單位", unit);
         UUID locationId = null;
         if (TextNormalizer.normalize(c.locationName()) != null) {
-            RefDto l = match(c.locationName(), locations.list().stream().map(x -> new RefDto(x.id(), x.name())).toList(), "存放位置");
+            RefDto l = match(c.locationName(), locations.list().stream().map(x -> new RefDto(x.id(), x.name())).toList(), "放置地點");
             locationId = l.id();
-            display.put("存放位置", l.name());
+            display.put("放置地點", l.name());
         }
         UUID managerId = null;
         if (TextNormalizer.normalize(c.custodianName()) != null) {
@@ -384,14 +407,14 @@ public class AgentService {
             display.put("保管人", m.name());
         }
         LocalDate purchaseDate = date(c.purchaseDate());
-        if (purchaseDate != null) display.put("購置日期", purchaseDate.toString().replace('-', '/'));
+        if (purchaseDate != null) display.put("購買日期", purchaseDate.toString().replace('-', '/'));
         BigDecimal years = c.usefulLifeYears();
         if (years != null) display.put("使用年限", years.stripTrailingZeros().toPlainString() + " 年");
         if (c.quantity() != null) display.put("數量", c.quantity().toString());
         if (display.isEmpty()) {
             throw new Clarify("要把哪個欄位改成什麼呢？例如「名稱改成水龍頭」。");
         }
-        return new ResolvedChanges(assetCode, itemName, techMission, color, description, locationId, managerId,
+        return new ResolvedChanges(assetCode, itemName, techMission, description, locationId, managerId,
                 purchaseDate, years, c.quantity(), specification, unit);
     }
 
@@ -431,32 +454,27 @@ public class AgentService {
     }
 
     private static AssetRequest merge(AssetResponse a, ResolvedChanges c) {
-        AssetRequest base = AssetService.toRequest(a);
+        AssetRequest b = AssetService.toRequest(a);
         return new AssetRequest(
-                c.assetCode() != null ? c.assetCode() : base.assetCode(),
-                c.itemName() != null ? c.itemName() : base.itemName(),
-                c.techMission() != null ? c.techMission() : base.techMission(),
-                c.managerId() != null ? c.managerId() : base.managerId(),
-                c.purchaseDate() != null ? c.purchaseDate() : base.purchaseDate(),
-                c.usefulLifeYears() != null ? c.usefulLifeYears() : base.usefulLifeYears(),
-                c.locationId() != null ? c.locationId() : base.locationId(),
-                c.specification() != null ? c.specification() : base.specification(),
-                base.acquisitionType(),
-                c.unit() != null ? c.unit() : base.unit(),
-                c.quantity() != null ? c.quantity() : base.quantity(),
-                base.valueTwd(),
-                base.valueUsd(),
-                c.color() != null ? c.color() : base.color(),
-                c.description() != null ? c.description() : base.description(),
-                null,
-                null);
+                or(c.assetCode(), b.assetCode()), or(c.itemName(), b.itemName()), or(c.techMission(), b.techMission()),
+                b.acquisitionType(), b.condition(), b.category(), b.projectName(), or(c.unit(), b.unit()),
+                b.fundingSource(), b.unitPrice(), or(c.specification(), b.specification()), b.currency(),
+                b.exchangeRate(), or(c.purchaseDate(), b.purchaseDate()), or(c.locationId(), b.locationId()),
+                or(c.managerId(), b.managerId()), b.plateNumber(), or(c.usefulLifeYears(), b.usefulLifeYears()),
+                or(c.quantity(), b.quantity()), b.postingDate(), b.expenseYear(), b.procurementNo(), b.scrapDate(),
+                b.impairmentReason(), b.handoverPlace(), b.disposalMethod(), b.substituteService(),
+                b.regionalProject(), or(c.description(), b.description()));
+    }
+
+    private static <T> T or(T changed, T original) {
+        return changed != null ? changed : original;
     }
 
     private static final Map<String, String> FIELD_LABELS = Map.ofEntries(
-            Map.entry("assetCode", "編號"), Map.entry("itemName", "名稱"), Map.entry("techMission", "所屬技術團"),
-            Map.entry("managerId", "保管人"), Map.entry("purchaseDate", "購置日期"),
-            Map.entry("usefulLifeYears", "使用年限"), Map.entry("locationId", "存放位置"),
-            Map.entry("specification", "規格及摘要"), Map.entry("unit", "單位"), Map.entry("color", "顏色"),
+            Map.entry("assetCode", "編號"), Map.entry("itemName", "名稱"), Map.entry("techMission", "駐團名稱"),
+            Map.entry("managerId", "保管人"), Map.entry("purchaseDate", "購買日期"),
+            Map.entry("usefulLifeYears", "使用年限"), Map.entry("locationId", "放置地點"),
+            Map.entry("specification", "規格"), Map.entry("unit", "單位"),
             Map.entry("quantity", "數量"), Map.entry("description", "備註"));
 
     /** 套用修改後仍須符合手動編輯的所有規則（必填、格式、年份）。 */
@@ -465,8 +483,9 @@ public class AgentService {
         List<String> bad = new ArrayList<>(violations.stream()
                 .map(v -> FIELD_LABELS.getOrDefault(v.getPropertyPath().toString(), v.getPropertyPath().toString()))
                 .distinct().toList());
-        if (m.purchaseDate() != null && (m.purchaseDate().getYear() < 2000 || m.purchaseDate().getYear() > 2999)) {
-            bad.add("購置日期（年份須為 2000–2999）");
+        if (m.purchaseDate() != null && (m.purchaseDate().getYear() < AssetService.MIN_YEAR
+                || m.purchaseDate().getYear() > AssetService.MAX_YEAR)) {
+            bad.add("購買日期（年份須為 " + AssetService.MIN_YEAR + "–" + AssetService.MAX_YEAR + "）");
         }
         if (!bad.isEmpty()) {
             throw new Clarify("無法修改編號 " + original.assetCode() + "：" + String.join("、", bad)

@@ -1,10 +1,11 @@
-# REST API 文件（Spring Boot 4.1，規格書 v1.6）
+# REST API 文件（Spring Boot 4.1，規格書 v2.0）
 
 - Base path：`/api/v1`
 - 正式環境 Base URL：`https://<電腦名稱>.<tailnet>.ts.net/api/v1`（經 Tailscale；後端本身只監聽 127.0.0.1:8080）
 - 格式：JSON（UTF-8），欄位命名採 camelCase
 - 時間：`Instant` 以 ISO-8601 UTC 表示，例如 `2026-11-11T08:00:00Z`；日期使用 `YYYY-MM-DD`
-- 認證：除 `POST /auth/register`、`POST /auth/login`、`GET /health`、API 文件外，所有 API 都需要 `Authorization: Bearer <token>`。不分角色（規格書第 3.5 節）。
+- 認證：除 `POST /auth/register`、`POST /auth/login`、`POST /auth/guest`、`GET /health`、API 文件外，所有 API 都需要 `Authorization: Bearer <token>`。
+- 權限（規格書第 3.5 節）：`ADMIN` 可使用全部 API。`USER`（免登入檢視）只能使用 `GET`（`GET /managers` 除外）與 `POST /ai/asset-query`，而且回應中的 `unitPrice`、`manager` 一律為 `null`。
 - Swagger UI 右上角的「Authorize」可以貼上登入取得的 `accessToken`，用來測試受保護的 API。
 - 互動式文件：後端啟動後開啟 `/swagger-ui.html`
 
@@ -24,6 +25,7 @@
 |---|---|---|
 | 401 | `UNAUTHORIZED` | 沒有 Token、Token 無效或已過期 |
 | 401 | `INVALID_CREDENTIALS` | 使用者名稱或 PIN 錯誤（不區分是哪一個錯） |
+| 403 | `FORBIDDEN` | 已登入但沒有權限（`USER` 呼叫只開放 `ADMIN` 的 API） |
 | 403 | `INVALID_REGISTRATION_CODE` | 註冊時團部通行碼錯誤 |
 | 409 | `USERNAME_TAKEN` | 使用者名稱已被使用 |
 | 429 | `TOO_MANY_ATTEMPTS` | 同一使用者名稱連續登入失敗 5 次，暫停 15 分鐘 |
@@ -31,7 +33,13 @@
 | 400 | `MALFORMED_REQUEST` | JSON 格式錯誤、日期或 UUID 格式不合法 |
 | 404 | `NOT_FOUND` | 資源不存在，或資產已被 Soft Delete |
 | 405 | `METHOD_NOT_ALLOWED` | HTTP 方法錯誤 |
-| 409 | `ASSET_CODE_DUPLICATE` | 資產編號已存在（含已刪除的資產） |
+| 409 | `ASSET_CODE_DUPLICATE` | 資產編號已存在 |
+| 409 | `DELETE_NOT_ALLOWED` | 只有「新增」的資產可以直接刪除，其他要走報銷 |
+| 409 | `ASSET_DISPOSED` | 已報銷的資產不能修改 |
+| 409 | `WRITE_OFF_NOT_ALLOWED` | 「新增」或「已報銷」的資產不能報銷 |
+| 409 | `PENDING_LOCAL_CHANGES` | 匯入會覆蓋尚未審核的本地變更，需帶 `overwritePending=true` |
+| 409 | `IMAGE_LIMIT_REACHED` | 每筆資產最多 10 張照片 |
+| 404 | `IMPORT_NOT_FOUND` | 匯入預覽不存在、已過期（10 分鐘）、已使用或屬於其他使用者 |
 | 409 | `LOCATION_NAME_DUPLICATE` | 位置名稱已存在 |
 | 409 | `DATA_CONFLICT` | 其他資料庫唯一性衝突 |
 | 404 | `ACTION_NOT_FOUND` | AI 待確認動作不存在、已過期（10 分鐘）、已執行，或屬於其他使用者 |
@@ -42,8 +50,6 @@
 | 503 | `AI_UNAVAILABLE` | Groq 逾時或發生錯誤 |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | Content-Type 不是 JSON |
 | 500 | `INTERNAL_ERROR` | 未預期的錯誤（不回傳 stack trace） |
-
-第一版沒有角色，因此不會因為權限不足而回傳 403；403 只用於團部通行碼錯誤。
 
 ## Auth
 
@@ -67,12 +73,15 @@
   "accessToken": "eyJ...",
   "tokenType": "Bearer",
   "expiresAt": "2026-11-12T04:00:00Z",
-  "user": { "id": "uuid", "username": "小明", "createdAt": "2026-11-11T16:00:00Z" }
+  "user": { "id": "uuid", "username": "小明", "role": "ADMIN", "createdAt": "2026-11-11T16:00:00Z" }
 }
 ```
 Token 為 HS256 JWT，有效期限由 `JWT_EXPIRATION` 設定（預設 12 小時），沒有 Refresh Token；過期後需重新登入。
 
-### `GET /auth/me` → `200` `{ "id", "username", "createdAt" }`
+### `POST /auth/guest` → `200` AuthResponse
+免登入檢視：不需要 body，回傳 `role = USER` 的 Token（`user.createdAt` 為 `null`）。
+
+### `GET /auth/me` → `200` `{ "id", "username", "role", "createdAt" }`
 
 ## Health
 
@@ -83,58 +92,68 @@ Token 為 HS256 JWT，有效期限由 `JWT_EXPIRATION` 設定（預設 12 小時
 
 ### AssetRequest（新增與修改共用）
 
-| 欄位 | 介面名稱 | 型別 | 必填 | 規則 |
+欄位對應 ICDF 資產檔的 29 欄，順序相同。「必填」指手動新增；修改時只要求不可把原本有值的必填欄位清空，因為匯入的資料可能本來就缺少部分欄位。
+
+| 欄位 | ICDF 欄位 | 型別 | 必填 | 規則 |
 |---|---|---|---|---|
-| assetCode | 編號 | string | ✔ | ≤ 64，正規化後全域唯一 |
-| itemName | 名稱 | string | ✔ | ≤ 200 |
-| techMission | 所屬技術團 | string | ✔ | ≤ 100 |
-| purchaseDate | 購置日期 | date | ✔ | `YYYY-MM-DD`，年份 2000–2999（App 顯示為 `YYYY/MM/DD`） |
-| locationId | 存放位置 | UUID | ✔ | 必須存在 |
+| techMission | 駐團名稱 | string | ✔ | ≤ 100 |
+| acquisitionType | 類型 | string | ✔ | ≤ 100；App 提供當地採購／國內採購 |
+| condition | 狀態 | string | ✔ | ≤ 100，例如正常（不是審核狀態） |
+| category | 類別 | string | ✔ | ≤ 100 |
+| assetCode | 財產編號 | string | ✔ | ≤ 64，正規化後唯一 |
+| itemName | 財產名稱 | string | ✔ | ≤ 200 |
+| projectName | 計畫別 | string | ✔ | ≤ 200 |
+| unit | 單位 | string | ✔ | ≤ 20 |
+| fundingSource | 經費來源 | string | ✔ | ≤ 100 |
+| unitPrice | 單價 | number | ✔ | ≥ 0，最多兩位小數 |
+| specification | 規格 | string | ✔ | ≤ 2000 |
+| currency | 幣別 | string | ✔ | ≤ 10；App 提供 USD／NTD |
+| exchangeRate | 匯率 | number | ✔ | > 0，最多六位小數 |
+| purchaseDate | 購買日期 | date | ✔ | `YYYY-MM-DD`，年份 1900–2999 |
+| locationId | 放置地點 | UUID | ✔ | 必須存在 |
 | managerId | 保管人 | UUID | ✔ | 必須存在 |
-| usefulLifeYears | 使用年限 | number | | > 0，最多一位小數，≤ 999.9；未提供則不計算到期日 |
-| specification | 規格及摘要 | string | | ≤ 2000 |
-| acquisitionType | 購置類型 | string | | ≤ 100 |
-| unit | 單位 | string | | ≤ 20 |
-| quantity | 數量 | integer | | > 0，未提供時為 1 |
-| valueTwd, valueUsd | 價值（台幣／美金） | number | | ≥ 0，最多兩位小數 |
-| color | 顏色 | string | | ≤ 50 |
+| plateNumber | 車牌號碼 | string | | ≤ 50 |
+| usefulLifeYears | 使用年限 | number | | > 0，最多一位小數；未提供則不計算到期日 |
+| quantity | 數量 | integer | ✔ | > 0，未提供時為 1 |
+| postingDate | 入帳日期 | date | ✔ | 同購買日期 |
+| expenseYear | 支帳年度 | string | | ≤ 20 |
+| procurementNo | 購案次號 | string | | ≤ 100 |
+| scrapDate | 報廢日期 | date | | 同購買日期 |
+| impairmentReason | 減損原因 | string | | ≤ 500 |
+| handoverPlace | 繳出地點 | string | | ≤ 200 |
+| disposalMethod | 處裡方式 | string | | ≤ 200 |
+| substituteService | 外交替代役財產 | boolean | ✔ | 檔案中為是／否 |
+| regionalProject | 地域司專案計畫 | boolean | ✔ | 檔案中為是／否 |
 | description | 備註 | string | | ≤ 2000 |
-| periodYear, periodQuarter | 盤點期別 | integer | | 兩者需同時提供；把資產加入該期別（不會移除既有期別） |
 
 所有字串都會經過正規化：Unicode NFKC、去除前後空白，空字串視為 null。
 
 ### AssetResponse
 
+包含上表所有欄位（`locationId`、`managerId` 改為 `location`、`manager` 物件），另有：
+
 ```json
 {
   "id": "uuid",
-  "assetCode": "A001",
-  "itemName": "印表機",
-  "techMission": "駐索馬利蘭技術團",
+  "location": { "id": "uuid", "name": "第一辦公室" },
   "manager": { "id": "uuid", "name": "李大豪" },
-  "purchaseDate": "2024-01-15",
-  "usefulLifeYears": 5,
   "expectedExpiryDate": "2029-01-15",
   "expiryStatus": "VALID",
-  "location": { "id": "uuid", "name": "第一辦公室" },
+  "reviewStatus": "IN_USE",
+  "split": false,
   "office": { "id": "uuid", "siteCode": "data-center", "floor": "1F", "roomCode": "R03", "name": "辦公室 R03" },
-  "specification": "HP LaserJet Pro M404dw",
-  "acquisitionType": "當地採購",
-  "unit": "臺",
-  "quantity": 1,
-  "valueTwd": null,
-  "valueUsd": 322.00,
-  "color": "黑色",
-  "description": null,
-  "periods": [ { "year": 2026, "quarter": 3 } ],
-  "createdAt": "2026-11-15T08:00:00Z",
-  "updatedAt": "2026-11-15T08:00:00Z"
+  "createdAt": "2026-12-28T08:00:00Z",
+  "updatedAt": "2026-12-28T08:00:00Z"
 }
 ```
 
-`office` 為存放辦公室（智慧導航平面圖上的房間），尚未存放時為 `null`；只能用 `PUT /assets/office` 修改，`POST`／`PUT /assets/{id}`、匯入與 AI 助理都不會變更它。
+`reviewStatus` 為審核狀態：`NEW` 新增、`IN_USE` 使用中、`MODIFIED` 已修改、`DISPOSED` 已報銷。只供軟體使用，不會匯出。
 
-`expectedExpiryDate` 的計算方式是購置日期加上使用年限（換算成月數）。
+`split` 為 `true` 代表這是只報銷部分數量時拆出來的紀錄，`assetCode` 仍為原本的財產編號。
+
+`office` 為存放位置（智慧導航平面圖上的房間），尚未存放時為 `null`；只能用 `PUT /assets/office` 修改，不影響審核狀態，也不會匯出。
+
+`expectedExpiryDate` 的計算方式是購買日期加上使用年限（換算成月數）。
 
 `expiryStatus` 以伺服器時區（`APP_TIMEZONE`）的今天判斷：
 
@@ -146,18 +165,18 @@ Token 為 HS256 JWT，有效期限由 `JWT_EXPIRATION` 設定（預設 12 小時
 | `null` | 沒有使用年限（不計算到期日） |
 
 ### `POST /assets` → `201` AssetResponse
+審核狀態為 `NEW`。
 
 ### `GET /assets` → `200` 分頁結果
 
 | Query | 說明 |
 |---|---|
 | keyword | 名稱、編號或規格部分符合（App 的搜尋框使用此參數） |
-| year | 盤點期別年度：該年度任一季清單中的資產（同一筆只列一次） |
-| quarter | 盤點期別季度 1–4；必須搭配 `year`，否則 `400` |
+| reviewStatus | `NEW`／`IN_USE`／`MODIFIED`／`DISPOSED` |
 | itemNames | 名稱完全符合其中任一個，可重複，例如 `?itemNames=辦公椅&itemNames=電腦椅`（AI 助理把「椅子／chair」對應到實際名稱時使用） |
 | assetCode | 完全符合 |
 | itemName | 部分符合 |
-| techMission, color | 完全符合 |
+| techMission | 完全符合 |
 | expiryStatus | `EXPIRED`／`EXPIRING_SOON`／`VALID` |
 | expiresFrom, expiresTo | 預計到期日範圍（含頭尾），`YYYY-MM-DD` |
 | purchasedFrom, purchasedTo | 購置日期範圍（含頭尾），`YYYY-MM-DD` |
@@ -178,10 +197,36 @@ Token 為 HS256 JWT，有效期限由 `JWT_EXPIRATION` 設定（預設 12 小時
 ### `GET /assets/{id}` → `200` AssetResponse；不存在或已刪除時回傳 `404`
 
 ### `PUT /assets/{id}` → `200` AssetResponse
-整筆取代：未提供的選填欄位會被清為 `null`，`quantity` 未提供時為 1。
+整筆取代：未提供的選填欄位會被清為 `null`，`quantity` 未提供時為 1。`IN_USE` 改為 `MODIFIED`；`NEW` 維持 `NEW`；`DISPOSED` 回 `409 ASSET_DISPOSED`。
 
 ### `DELETE /assets/{id}` → `204`
-Soft Delete：設定 `deleted_at`，資料仍保留在資料庫中。
+只允許 `NEW` 的資產，其他回 `409 DELETE_NOT_ALLOWED`。
+
+## 審核狀態
+
+### `GET /assets/review/summary` → `200`
+`{ "counts": { "NEW": 2, "IN_USE": 120, "MODIFIED": 3, "DISPOSED": 1 } }`
+
+### `POST /assets/review/approve` → `200`
+```json
+{ "status": "MODIFIED", "ids": ["uuid"] }
+```
+ICDF 審核通過後，把 `status`（`NEW` 或 `MODIFIED`）的資產更新為 `IN_USE`。狀態已改變的資產會略過：`{ "processed": 3, "skipped": 0 }`。
+
+### `POST /assets/write-off/withdraw` → `200`
+`{ "ids": ["uuid"] }`：撤回報銷，恢復成報銷前的狀態；拆分出來的紀錄會併回原資產。
+
+### `POST /assets/review/purge` → `200`
+`{ "ids": ["uuid"] }`：**永久刪除** `DISPOSED` 的資產與照片，無法復原。其他狀態的資產會略過。
+
+## 照片
+
+每筆資產最多 10 張，不影響審核狀態。
+
+### `GET /assets/{id}/images` → `200` `[ { "id", "contentType", "fileSize" } ]`
+### `POST /assets/{id}/images`（`multipart/form-data`，part 名稱 `file`）→ `201`
+### `GET /images/{id}` → `200` 圖片內容
+### `DELETE /images/{id}` → `204`
 
 ## 存放辦公室
 
@@ -221,50 +266,48 @@ Soft Delete：設定 `deleted_at`，資料仍保留在資料庫中。
 ### `GET /offices/lookup?siteCode=&floor=&roomCode=` → `200`
 回傳同上的單一物件；該房間還沒有辦公室資料列（從未存放過資產）時回 `404`，參數格式錯誤時回 `400`。
 
-## 盤點期別
-
-### `GET /periods` → `200`
-```json
-[ { "year": 2026, "quarter": 4, "label": "2026Q4", "assetCount": 120 } ]
-```
-新到舊排序；`assetCount` 為該期別中未刪除的資產筆數。App 以此建立「年度 → 季度」下拉選單。
-
 ## 匯入與匯出（規格書第 4.6 節）
 
 ### `POST /assets/import/preview`（`multipart/form-data`）→ `200` ImportPreview
-| Part | 說明 |
-|---|---|
-| file | `.xlsx`／`.xls`／`.csv`，上限 10 MB（超過回 `413 FILE_TOO_LARGE`） |
-| year, quarter | 盤點期別；未提供時從檔名判斷（例如 `清單_2026Q3.xlsx`），都沒有則 `400` |
-| techMission | 選填；未提供時從 Excel 標題判斷 |
-
-只檢查，不寫入。
+part 名稱 `file`：`.xlsx`／`.xls`／`.csv`，上限 10 MB（超過回 `413 FILE_TOO_LARGE`）。只檢查，不寫入。
 ```json
 {
   "token": "uuid 或 null（有錯誤時）",
-  "fileName": "ICT計畫_2026Q3.xlsx",
-  "year": 2026, "quarter": 3, "period": "2026Q3",
-  "techMission": "駐索馬利蘭技術團",
-  "totalRows": 120, "createCount": 115, "updateCount": 5, "restoreCount": 0,
+  "fileName": "ICDF.xlsx",
+  "totalRows": 120, "createCount": 10, "updateCount": 110, "removeCount": 2, "removeWithPhotos": 1,
+  "pendingCount": 1,
+  "pendingChanges": [ { "assetCode": "A-1", "itemName": "冷氣", "reviewStatus": "MODIFIED" } ],
   "newLocations": ["第二辦公室"], "newCustodians": ["王小明"],
   "errorCount": 0,
-  "errors": [ { "sheet": "ICT計畫", "row": 12, "assetCode": "A-1", "message": "缺少放置地點" } ],
-  "expiresAt": "2026-11-18T10:10:00Z"
+  "errors": [ { "sheet": "工作表1", "row": 12, "assetCode": "A-1", "message": "…" } ]
 }
 ```
-`errors` 最多列出 200 筆，`errorCount` 為總數。
+- `removeCount`：檔案中沒有、匯入後會移除的筆數；`removeWithPhotos` 為其中有照片的筆數。
+- `pendingCount`：尚未更新為「使用中」、會被覆蓋的本地變更。
 
-### `POST /assets/import/{token}/confirm` → `200`
-`{ "period": "2026Q3", "created": 115, "updated": 5, "restored": 0 }`。整批在同一個交易中寫入。token 不存在、已過期（10 分鐘）、已使用過或屬於其他使用者時回 `404 IMPORT_NOT_FOUND`。
+### `POST /assets/import/{token}/confirm?overwritePending=` → `200`
+`{ "created": 10, "updated": 110, "removed": 2 }`。以檔案內容完全覆蓋，在同一個交易中寫入，所有資產變為 `IN_USE`。財產編號相同的資產保留照片與存放位置。`pendingCount > 0` 時需帶 `overwritePending=true`，否則回 `409 PENDING_LOCAL_CHANGES`。
 
 ### `DELETE /assets/import/{token}` → `204`
 放棄尚未確認的匯入。
 
-### `POST /assets/export` → `200`（`.xlsx`）
+### `POST /assets/export` → `200`（`.xlsx` 或 `.csv`）
 ```json
-{ "ids": ["uuid", "uuid"], "year": 2026, "quarter": 3 }
+{ "ids": ["uuid"], "reviewStatuses": ["NEW", "MODIFIED"], "format": "XLSX" }
 ```
-`ids` 1–1000 筆；`year`／`quarter` 選填，只用於標題列與檔名。回傳主管清單格式的 `.xlsx`：一個工作表，名稱為盤點期別（`2026Q3`；只給年度時為 `2026`；未給時為今天所在的季度），每位保管人一個區塊（含小計），檔名在 `Content-Disposition`（`filename*=UTF-8''…`）。已刪除或不存在的 ID 會略過；全部都找不到時回 `404`。
+三個欄位皆選填：`ids` 有值時只匯出那些資產；都沒有時匯出全部。檔案只有 ICDF 的 29 欄，日期為 `yyyy-mm-dd`。沒有符合的資產時回 `404`。
+
+### `POST /assets/export/photos` → `200`（`.zip`）
+Body 同上。ZIP 內為同一份 `.xlsx`，加上以 `財產編號_1.jpg` 命名的照片。
+
+### `POST /assets/export/write-off` → `200`（`.xlsx`）
+```json
+{
+  "title": "索馬利蘭政府資料中心與資訊安全能提升計畫 報銷清單",
+  "items": [ { "id": "uuid", "quantity": 3, "reason": "超過使用年限且損壞" } ]
+}
+```
+把資產改為 `DISPOSED`，並回傳報銷清單（編號、物品名稱、規格、地點、報廢原因）。清單一個物品一列、不顯示數量：報銷 3 個就有 3 列；一次最多 5000 個物品，超過回 `400 VALIDATION_ERROR`。`quantity` 小於資產數量時拆成兩筆，剩下的數量維持原狀；未提供代表全部。只接受 `IN_USE` 與 `MODIFIED`，任一筆不符合時整批不執行。
 
 ## Locations
 
@@ -277,7 +320,7 @@ Soft Delete：設定 `deleted_at`，資料仍保留在資料庫中。
 
 ## Managers
 
-### `GET /managers`（保管人清單） → `200` `[ { "id", "displayName", "userId", "createdAt" } ]`（依名稱排序）
+### `GET /managers`（保管人清單，只開放 `ADMIN`） → `200` `[ { "id", "displayName", "userId", "createdAt" } ]`（依名稱排序）
 
 ### `POST /managers` → `201`
 ```json
@@ -292,7 +335,7 @@ Soft Delete：設定 `deleted_at`，資料仍保留在資料庫中。
 
 ## AI 助理（Groq）
 
-模型只把自然語言轉成結構化條件；查詢、驗證、執行都在後端進行。修改與刪除一律需要使用者確認。
+模型只把自然語言轉成結構化條件；查詢、驗證、執行都在後端進行。修改與刪除一律需要使用者確認，而且只開放 `ADMIN`；刪除只限 `NEW` 的資產。
 
 ### `POST /ai/asset-query` → `200` AgentResponse
 ```json
@@ -308,7 +351,7 @@ AgentResponse：
 | intent | `SEARCH`／`COUNT`／`DUPLICATES`／`DELETE`／`UPDATE`／`CLARIFY`／`UNSUPPORTED` |
 | reply | 給使用者看的回覆（由後端依資料庫結果組成） |
 | historyText | 下一輪送回 `history` 的內容（含條件摘要） |
-| filters | 已解析的條件：`keyword`、`assetCode`、`itemName`、`techMission`、`color`、`location {id,name}`、`custodian {id,name}`、`expiryStatus`、`purchasedFrom/To`、`expiresFrom/To`、`minQuantity` |
+| filters | 已解析的條件：`keyword`、`assetCode`、`itemName`、`techMission`、`location {id,name}`、`custodian {id,name}`、`expiryStatus`、`purchasedFrom/To`、`expiresFrom/To`、`minQuantity`、`reviewStatus` |
 | results, totalResults | SEARCH 的前 20 筆與總筆數；DELETE／UPDATE 時為受影響的資產 |
 | summary | COUNT：`{ recordCount, totalQuantity }` |
 | duplicates | DUPLICATES：同 `GET /assets/duplicates` |
@@ -319,20 +362,3 @@ AgentResponse：
 
 ### `DELETE /ai/actions/{id}` → `204`
 取消待確認動作。
-
-## 規劃中（尚未實作）
-
-| Phase | Endpoint |
-|---|---|
-| 3 | `/assets/{id}/images`（照片） |
-
-### `POST /assets/export/write-off` → `200`（`.xlsx`，檔名固定為「報銷核算.xlsx」）
-```json
-{
-  "items": [ { "id": "uuid", "remarks": "報廢原因:超過使用年限且損壞。" }, { "id": "uuid", "remarks": null } ],
-  "title": "索馬利蘭政府資料中心與資訊安全能提升計畫",
-  "year": 2026, "quarter": 1,
-  "saveRemarks": true
-}
-```
-依報銷核算格式產生：標題列「`title` YYYY年Qn」、「報廢物品:」、表頭 No.／Asset ID／Asset Type／Specification／Location／Remarks，依 `items` 順序編號。`remarks` 為 null 時沿用資產目前的備註；`saveRemarks: true` 時把非空白的 `remarks` 寫回資產的備註（同一個交易），原本的備註移到後面的括號內，例如 `報廢原因:超過使用年限且損壞。(財國合發字第1號)`；原備註已以新備註開頭時不再重複。檔案中的 Remarks 欄只放這次的 `remarks`。`items` 1–1000 筆，已刪除或不存在的 ID 會略過。

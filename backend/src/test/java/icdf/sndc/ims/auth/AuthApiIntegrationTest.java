@@ -3,9 +3,13 @@ package icdf.sndc.ims.auth;
 import icdf.sndc.ims.support.ApiTestSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -23,7 +27,8 @@ class AuthApiIntegrationTest extends ApiTestSupport {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.accessToken").isNotEmpty())
                 .andExpect(jsonPath("$.tokenType").value("Bearer"))
-                .andExpect(jsonPath("$.user.username").value("小明"));
+                .andExpect(jsonPath("$.user.username").value("小明"))
+                .andExpect(jsonPath("$.user.role").value("ADMIN"));
     }
 
     @Test
@@ -107,6 +112,31 @@ class AuthApiIntegrationTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.username").value("小美"))
                 .andReturn().getResponse().getContentAsString();
         assertThat(body).doesNotContain("pin").doesNotContain("Hash");
+    }
+
+    @Test
+    void guestCanOnlyRead() throws Exception {
+        String guest = guestToken();
+        mvc.perform(bearer(get("/api/v1/auth/me"), guest))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("USER"));
+        mvc.perform(bearer(get("/api/v1/assets"), guest)).andExpect(status().isOk());
+        mvc.perform(bearer(get("/api/v1/locations"), guest)).andExpect(status().isOk());
+        mvc.perform(bearer(get("/api/v1/managers"), guest)).andExpect(status().isForbidden());
+
+        String id = "00000000-0000-0000-0000-000000000000";
+        for (String url : new String[]{"/api/v1/assets", "/api/v1/locations", "/api/v1/managers",
+                "/api/v1/assets/export", "/api/v1/assets/export/photos", "/api/v1/assets/export/write-off",
+                "/api/v1/assets/import/preview", "/api/v1/assets/import/" + id + "/confirm",
+                "/api/v1/assets/review/approve", "/api/v1/assets/review/purge", "/api/v1/assets/write-off/withdraw",
+                "/api/v1/assets/" + id + "/images", "/api/v1/ai/actions/" + id + "/confirm"}) {
+            mvc.perform(bearer(post(url), guest).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isForbidden());
+        }
+        mvc.perform(bearer(put("/api/v1/assets/" + id), guest)).andExpect(status().isForbidden());
+        mvc.perform(bearer(put("/api/v1/assets/office"), guest)).andExpect(status().isForbidden());
+        mvc.perform(bearer(delete("/api/v1/assets/" + id), guest)).andExpect(status().isForbidden());
+        mvc.perform(bearer(delete("/api/v1/images/" + id), guest)).andExpect(status().isForbidden());
     }
 
     @Test

@@ -29,8 +29,6 @@ public abstract class ApiTestSupport {
 
     protected void cleanDatabase() {
         jdbc.update("DELETE FROM asset_images");
-        jdbc.update("DELETE FROM asset_periods");
-        jdbc.update("DELETE FROM inventory_periods");
         jdbc.update("DELETE FROM asset_office_logs");
         jdbc.update("DELETE FROM assets");
         jdbc.update("DELETE FROM offices");
@@ -60,6 +58,44 @@ public abstract class ApiTestSupport {
         String json = register(username, "0037", "0037", REGISTRATION_CODE)
                 .andReturn().getResponse().getContentAsString();
         return JsonPath.read(json, "$.accessToken");
+    }
+
+    /** 免登入檢視（USER）的 token。 */
+    protected String guestToken() throws Exception {
+        return JsonPath.read(mvc.perform(post("/api/v1/auth/guest")).andReturn().getResponse().getContentAsString(),
+                "$.accessToken");
+    }
+
+    /** 新增資產需要的所有必填欄位；購買日期 2024-01-15、使用年限 5 年。 */
+    protected static Map<String, Object> assetBody(String code, String name, String managerId, String locationId) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("assetCode", code);
+        m.put("itemName", name);
+        m.put("techMission", "駐索馬利蘭技術團");
+        m.put("acquisitionType", "當地採購");
+        m.put("condition", "正常");
+        m.put("category", "辦公設備");
+        m.put("projectName", "ICT 計畫");
+        m.put("unit", "臺");
+        m.put("fundingSource", "外交部委辦");
+        m.put("unitPrice", 650.5);
+        m.put("specification", "標準規格");
+        m.put("currency", "USD");
+        m.put("exchangeRate", 31.25);
+        m.put("purchaseDate", "2024-01-15");
+        m.put("managerId", managerId);
+        m.put("locationId", locationId);
+        m.put("usefulLifeYears", 5);
+        m.put("quantity", 1);
+        m.put("postingDate", "2024-02-01");
+        m.put("substituteService", false);
+        m.put("regionalProject", true);
+        return m;
+    }
+
+    /** 直接設定審核狀態，模擬已由 ICDF 審核過的資產。 */
+    protected void setReviewStatus(String status) {
+        jdbc.update("UPDATE assets SET review_status = ?", status);
     }
 
     protected static MockHttpServletRequestBuilder bearer(MockHttpServletRequestBuilder req, String token) {

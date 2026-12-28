@@ -1,5 +1,6 @@
 package icdf.sndc.ims.auth;
 
+import icdf.sndc.ims.user.Role;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -51,7 +52,8 @@ public final class AuthDtos {
         }
     }
 
-    public record UserResponse(UUID id, String username, Instant createdAt) {}
+    /** createdAt 在免登入檢視（USER）時為 null。 */
+    public record UserResponse(UUID id, String username, Role role, Instant createdAt) {}
 
     public record AuthResponse(String accessToken, String tokenType, Instant expiresAt, UserResponse user) {}
 }

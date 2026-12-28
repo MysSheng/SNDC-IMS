@@ -53,6 +53,8 @@ app:
     reasoning-effort: ${GROQ_REASONING_EFFORT:low}
     timeout: PT30S
   base-url: ${APP_BASE_URL:http://localhost:8080}
+  # 資產照片的存放資料夾（請一併備份）
+  image-storage-path: ${IMAGE_STORAGE_PATH:./storage/images}
   paging:
     default-size: 20
     max-size: 100

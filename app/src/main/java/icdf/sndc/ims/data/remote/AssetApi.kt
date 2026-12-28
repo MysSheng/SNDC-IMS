@@ -1,7 +1,6 @@
 package icdf.sndc.ims.data.remote
 
 import okhttp3.MultipartBody
-import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
@@ -13,6 +12,7 @@ import retrofit2.http.Part
 import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.Streaming
 
 interface AssetApi {
     @GET("assets")
@@ -24,17 +24,15 @@ interface AssetApi {
         @Query("itemName") itemName: String?,
         @Query("assetCode") assetCode: String?,
         @Query("techMission") techMission: String?,
-        @Query("color") color: String?,
         @Query("purchasedFrom") purchasedFrom: String?,
         @Query("purchasedTo") purchasedTo: String?,
         @Query("expiresFrom") expiresFrom: String?,
         @Query("expiresTo") expiresTo: String?,
         @Query("minQuantity") minQuantity: Int?,
-        @Query("year") year: Int?,
-        @Query("quarter") quarter: Int?,
         @Query("itemNames") itemNames: List<String>?,
         @Query("officeId") officeId: String?,
         @Query("noOffice") noOffice: Boolean?,
+        @Query("reviewStatus") reviewStatus: String?,
         @Query("page") page: Int,
         @Query("size") size: Int,
         @Query("sort") sort: String = "itemName,asc",
@@ -52,31 +50,59 @@ interface AssetApi {
     @DELETE("assets/{id}")
     suspend fun delete(@Path("id") id: String)
 
-    @GET("periods")
-    suspend fun periods(): List<PeriodDto>
-
     @Multipart
     @POST("assets/import/preview")
-    suspend fun importPreview(
-        @Part file: MultipartBody.Part,
-        @Part("year") year: RequestBody?,
-        @Part("quarter") quarter: RequestBody?,
-        @Part("techMission") techMission: RequestBody?,
-    ): ImportPreviewDto
+    suspend fun importPreview(@Part file: MultipartBody.Part): ImportPreviewDto
 
+    /** overwritePending：使用者已確認要覆蓋尚未審核的本地變更。 */
     @POST("assets/import/{token}/confirm")
-    suspend fun importConfirm(@Path("token") token: String): ImportResultDto
+    suspend fun importConfirm(
+        @Path("token") token: String,
+        @Query("overwritePending") overwritePending: Boolean,
+    ): ImportResultDto
 
     @DELETE("assets/import/{token}")
     suspend fun importDiscard(@Path("token") token: String)
 
-    /** 回傳 .xlsx；檔名在 Content-Disposition。 */
+    /** ICDF 格式的 .xlsx 或 .csv；檔名在 Content-Disposition。 */
+    @Streaming
     @POST("assets/export")
     suspend fun export(@Body body: ExportRequestDto): Response<ResponseBody>
 
-    /** 報銷核算 .xlsx；檔名固定為「報銷核算.xlsx」。 */
+    /** 同一份 .xlsx 加上照片的 ZIP。 */
+    @Streaming
+    @POST("assets/export/photos")
+    suspend fun exportPhotos(@Body body: ExportRequestDto): Response<ResponseBody>
+
+    /** 報銷：資產改為「已報銷」並回傳報銷清單 .xlsx。 */
+    @Streaming
     @POST("assets/export/write-off")
-    suspend fun exportWriteOff(@Body body: WriteOffExportRequestDto): Response<ResponseBody>
+    suspend fun writeOff(@Body body: WriteOffRequestDto): Response<ResponseBody>
+
+    @POST("assets/write-off/withdraw")
+    suspend fun withdrawWriteOff(@Body body: IdsRequestDto): ReviewResultDto
+
+    @GET("assets/review/summary")
+    suspend fun reviewSummary(): ReviewSummaryDto
+
+    @POST("assets/review/approve")
+    suspend fun approve(@Body body: ApproveRequestDto): ReviewResultDto
+
+    @POST("assets/review/purge")
+    suspend fun purge(@Body body: IdsRequestDto): ReviewResultDto
+
+    @GET("assets/{id}/images")
+    suspend fun images(@Path("id") assetId: String): List<ImageDto>
+
+    @Multipart
+    @POST("assets/{id}/images")
+    suspend fun uploadImage(@Path("id") assetId: String, @Part file: MultipartBody.Part): ImageDto
+
+    @GET("images/{id}")
+    suspend fun imageContent(@Path("id") imageId: String): ResponseBody
+
+    @DELETE("images/{id}")
+    suspend fun deleteImage(@Path("id") imageId: String)
 
     /** 批次設定存放辦公室；office 為 null 代表清除。 */
     @PUT("assets/office")

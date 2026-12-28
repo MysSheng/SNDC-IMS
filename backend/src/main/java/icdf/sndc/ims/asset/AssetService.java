@@ -3,13 +3,13 @@ package icdf.sndc.ims.asset;
 import icdf.sndc.ims.asset.AssetDtos.AssetQuery;
 import icdf.sndc.ims.asset.AssetDtos.AssetRequest;
 import icdf.sndc.ims.asset.AssetDtos.AssetResponse;
+import icdf.sndc.ims.common.ApiError;
 import icdf.sndc.ims.common.ApiException;
 import icdf.sndc.ims.common.PageResponse;
 import icdf.sndc.ims.common.TextNormalizer;
 import icdf.sndc.ims.config.AppProperties;
 import icdf.sndc.ims.location.LocationService;
 import icdf.sndc.ims.manager.ManagerService;
-import icdf.sndc.ims.period.PeriodService;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -19,14 +19,17 @@ import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Root;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -42,14 +45,16 @@ public class AssetService {
             "createdAt", "createdAt",
             "updatedAt", "updatedAt");
 
-    /** 購置日期格式 2xxx/xx/xx（專案負責人需求）。 */
-    static final int MIN_PURCHASE_YEAR = 2000;
-    static final int MAX_PURCHASE_YEAR = 2999;
+    /** 日期欄位接受的年份；早期資產可能在 2000 年以前購置。 */
+    public static final int MIN_YEAR = 1900;
+    public static final int MAX_YEAR = 2999;
+
+    static final List<String> ACQUISITION_TYPES = List.of("當地採購", "國內採購");
+    static final List<String> CURRENCIES = List.of("USD", "NTD");
 
     private final AssetRepository assetRepository;
     private final ManagerService managerService;
     private final LocationService locationService;
-    private final PeriodService periodService;
     private final AppProperties props;
     private final Clock clock;
 
@@ -60,12 +65,10 @@ public class AssetService {
     public static final int EXPIRING_SOON_DAYS = 90;
 
     public AssetService(AssetRepository assetRepository, ManagerService managerService,
-                        LocationService locationService, PeriodService periodService, AppProperties props,
-                        Clock clock) {
+                        LocationService locationService, AppProperties props, Clock clock) {
         this.assetRepository = assetRepository;
         this.managerService = managerService;
         this.locationService = locationService;
-        this.periodService = periodService;
         this.props = props;
         this.clock = clock;
     }
@@ -79,14 +82,15 @@ public class AssetService {
         return AssetResponse.from(a, today(), EXPIRING_SOON_DAYS);
     }
 
+    /** 新增的資產一律為「新增」，等 ICDF 審核後再一次更新為「使用中」。 */
     @Transactional
     public AssetResponse create(AssetRequest req) {
         String code = requireText(req.assetCode(), "assetCode", "Asset code is required");
-        if (assetRepository.existsByAssetCode(code)) {
-            throw ApiException.conflict("ASSET_CODE_DUPLICATE", "Asset code already exists", "assetCode");
-        }
+        requireComplete(req);
+        claimCode(code, null);
         Asset asset = new Asset(code, requireText(req.itemName(), "itemName", "Item name is required"), 1);
         apply(asset, req);
+        asset.resetReviewStatus(ReviewStatus.NEW);
         return toResponse(assetRepository.save(asset));
     }
 
@@ -132,13 +136,14 @@ public class AssetService {
 
     /** 由現有資產建立整筆取代用的請求（供 AI 助理的修改功能只覆寫指定欄位）。 */
     public static AssetRequest toRequest(AssetResponse a) {
-        return new AssetRequest(
-                a.assetCode(), a.itemName(), a.techMission(),
-                a.manager() == null ? null : a.manager().id(),
-                a.purchaseDate(), a.usefulLifeYears(),
+        return new AssetRequest(a.assetCode(), a.itemName(), a.techMission(), a.acquisitionType(), a.condition(),
+                a.category(), a.projectName(), a.unit(), a.fundingSource(), a.unitPrice(), a.specification(),
+                a.currency(), a.exchangeRate(), a.purchaseDate(),
                 a.location() == null ? null : a.location().id(),
-                a.specification(), a.acquisitionType(), a.unit(), a.quantity(), a.valueTwd(), a.valueUsd(),
-                a.color(), a.description(), null, null);
+                a.manager() == null ? null : a.manager().id(),
+                a.plateNumber(), a.usefulLifeYears(), a.quantity(), a.postingDate(), a.expenseYear(),
+                a.procurementNo(), a.scrapDate(), a.impairmentReason(), a.handoverPlace(), a.disposalMethod(),
+                a.substituteService(), a.regionalProject(), a.description());
     }
 
     private Specification<Asset> spec(AssetQuery q) {
@@ -154,13 +159,11 @@ public class AssetService {
         if (q.officeId() != null && q.noOffice()) {
             throw ApiException.invalidField("noOffice", "officeId and noOffice cannot be combined");
         }
-        PeriodService.validate(q.year(), q.quarter());
         AssetQuery normalized = new AssetQuery(
                 TextNormalizer.normalize(q.keyword()),
                 TextNormalizer.normalize(q.assetCode()),
                 TextNormalizer.normalize(q.itemName()),
                 TextNormalizer.normalize(q.techMission()),
-                TextNormalizer.normalize(q.color()),
                 q.managerId(),
                 q.locationId(),
                 q.expiryStatus(),
@@ -169,11 +172,10 @@ public class AssetService {
                 q.expiresFrom(),
                 q.expiresTo(),
                 q.minQuantity(),
-                q.year(),
-                q.quarter(),
                 normalizeNames(q.itemNames()),
                 q.officeId(),
-                q.noOffice());
+                q.noOffice(),
+                q.reviewStatus());
         return AssetSpecifications.matching(normalized, today(), EXPIRING_SOON_DAYS);
     }
 
@@ -193,23 +195,40 @@ public class AssetService {
         return assetRepository.findDistinctActiveItemNames(org.springframework.data.domain.PageRequest.of(0, 300));
     }
 
+    /**
+     * 修改資產。ICDF 檔案的欄位真的有變更時，「使用中」會改為「已修改」；「新增」維持新增；
+     * 已報銷的資產必須先撤回報銷才能修改。
+     */
     @Transactional
     public AssetResponse update(UUID id, AssetRequest req) {
         Asset asset = requireActive(id);
-        String code = requireText(req.assetCode(), "assetCode", "Asset code is required");
-        if (!code.equals(asset.getAssetCode()) && assetRepository.existsByAssetCodeAndIdNot(code, id)) {
-            throw ApiException.conflict("ASSET_CODE_DUPLICATE", "Asset code already exists", "assetCode");
+        if (asset.getReviewStatus() == ReviewStatus.DISPOSED) {
+            throw new ApiException(HttpStatus.CONFLICT, "ASSET_DISPOSED",
+                    "The asset has been written off; withdraw the write-off before editing");
         }
-        asset.setAssetCode(code);
+        requireNotBlanked(asset, req);
+        List<Object> before = asset.officialValues();
+        String code = requireText(req.assetCode(), "assetCode", "Asset code is required");
+        if (!code.equals(asset.getOfficialCode())) {
+            claimCode(code, id);
+            asset.changeCode(code);
+        }
         asset.setItemName(requireText(req.itemName(), "itemName", "Item name is required"));
         apply(asset, req);
+        if (!before.equals(asset.officialValues())) {
+            asset.markModified();
+        }
         return toResponse(assetRepository.saveAndFlush(asset));
     }
 
-    /** Soft Delete：只設定 deleted_at，不移除資料列。 */
+    /** 只有「新增」（ICDF 還不知道的資產）可以直接刪除；其他一律走報銷。Soft Delete：只設定 deleted_at。 */
     @Transactional
     public void delete(UUID id) {
         Asset asset = requireActive(id);
+        if (asset.getReviewStatus() != ReviewStatus.NEW) {
+            throw new ApiException(HttpStatus.CONFLICT, "DELETE_NOT_ALLOWED",
+                    "Only newly added assets can be deleted; use write-off instead");
+        }
         asset.softDelete(Instant.now());
     }
 
@@ -220,30 +239,122 @@ public class AssetService {
                 .orElseThrow(() -> ApiException.notFound("Asset"));
     }
 
-    private void apply(Asset asset, AssetRequest req) {
-        if (req.purchaseDate().getYear() < MIN_PURCHASE_YEAR || req.purchaseDate().getYear() > MAX_PURCHASE_YEAR) {
-            throw ApiException.invalidField("purchaseDate", "Purchase date year must be between 2000 and 2999");
+    /**
+     * 確認編號可以使用。使用中的資產不可重複；若編號只被已刪除的紀錄占用，
+     * 將那筆改為內部編號讓出來，否則刪掉重建時會一直顯示編號重複。
+     */
+    private void claimCode(String code, UUID selfId) {
+        Asset holder = assetRepository.findByAssetCode(code).orElse(null);
+        if (holder == null || holder.getId().equals(selfId)) {
+            return;
         }
-        asset.setTechMission(requireText(req.techMission(), "techMission", "Technical mission is required"));
-        asset.setManager(managerService.requireForField(req.managerId(), "managerId"));
-        asset.setLocation(locationService.requireForField(req.locationId(), "locationId"));
-        asset.setPurchaseDate(req.purchaseDate());
+        if (!holder.isDeleted()) {
+            throw ApiException.conflict("ASSET_CODE_DUPLICATE", "Asset code already exists", "assetCode");
+        }
+        holder.setAssetCode(assetRepository.nextInternalCode(code, "D"));
+        assetRepository.saveAndFlush(holder);
+    }
+
+    /** 手動新增時的必填欄位。其餘（車牌號碼、支帳年度、使用年限、備註等）可以留空。 */
+    private static void requireComplete(AssetRequest req) {
+        Map<String, Object> required = requiredValues(req);
+        List<ApiError.FieldDetail> missing = required.entrySet().stream().filter(e -> isBlank(e.getValue()))
+                .map(e -> new ApiError.FieldDetail(e.getKey(), "This field is required")).toList();
+        throwIfAny(missing);
+        requireOneOf(req.acquisitionType(), ACQUISITION_TYPES, "acquisitionType");
+        requireOneOf(req.currency(), CURRENCIES, "currency");
+    }
+
+    /** 修改時：原本有值的必填欄位不可清空；匯入時就缺少的欄位可以維持空白。 */
+    private static void requireNotBlanked(Asset asset, AssetRequest req) {
+        Map<String, Object> current = requiredValues(toRequest(AssetResponse.from(asset, LocalDate.EPOCH, 0)));
+        Map<String, Object> next = requiredValues(req);
+        throwIfAny(current.entrySet().stream()
+                .filter(e -> !isBlank(e.getValue()) && isBlank(next.get(e.getKey())))
+                .map(e -> new ApiError.FieldDetail(e.getKey(), "This field is required")).toList());
+        if (!Objects.equals(asset.getAcquisitionType(), TextNormalizer.normalize(req.acquisitionType()))) {
+            requireOneOf(req.acquisitionType(), ACQUISITION_TYPES, "acquisitionType");
+        }
+        if (!Objects.equals(asset.getCurrency(), TextNormalizer.normalize(req.currency()))) {
+            requireOneOf(req.currency(), CURRENCIES, "currency");
+        }
+    }
+
+    private static Map<String, Object> requiredValues(AssetRequest r) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("techMission", r.techMission());
+        m.put("acquisitionType", r.acquisitionType());
+        m.put("condition", r.condition());
+        m.put("category", r.category());
+        m.put("projectName", r.projectName());
+        m.put("unit", r.unit());
+        m.put("fundingSource", r.fundingSource());
+        m.put("unitPrice", r.unitPrice());
+        m.put("specification", r.specification());
+        m.put("currency", r.currency());
+        m.put("exchangeRate", r.exchangeRate());
+        m.put("purchaseDate", r.purchaseDate());
+        m.put("locationId", r.locationId());
+        m.put("managerId", r.managerId());
+        m.put("postingDate", r.postingDate());
+        m.put("substituteService", r.substituteService());
+        m.put("regionalProject", r.regionalProject());
+        return m;
+    }
+
+    private static boolean isBlank(Object v) {
+        return v == null || (v instanceof String s && TextNormalizer.normalize(s) == null);
+    }
+
+    private static void throwIfAny(List<ApiError.FieldDetail> details) {
+        if (!details.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Request validation failed", details);
+        }
+    }
+
+    private static void requireOneOf(String raw, List<String> allowed, String field) {
+        String v = TextNormalizer.normalize(raw);
+        if (v != null && !allowed.contains(v)) {
+            throw ApiException.invalidField(field, "Must be one of: " + String.join(", ", allowed));
+        }
+    }
+
+    private static LocalDate checkedDate(LocalDate d, String field) {
+        if (d != null && (d.getYear() < MIN_YEAR || d.getYear() > MAX_YEAR)) {
+            throw ApiException.invalidField(field, "Year must be between " + MIN_YEAR + " and " + MAX_YEAR);
+        }
+        return d;
+    }
+
+    private void apply(Asset asset, AssetRequest req) {
+        asset.setTechMission(TextNormalizer.normalize(req.techMission()));
+        asset.setAcquisitionType(TextNormalizer.normalize(req.acquisitionType()));
+        asset.setCondition(TextNormalizer.normalize(req.condition()));
+        asset.setCategory(TextNormalizer.normalize(req.category()));
+        asset.setProjectName(TextNormalizer.normalize(req.projectName()));
+        asset.setUnit(TextNormalizer.normalize(req.unit()));
+        asset.setFundingSource(TextNormalizer.normalize(req.fundingSource()));
+        asset.setUnitPrice(req.unitPrice());
+        asset.setSpecification(TextNormalizer.normalize(req.specification()));
+        asset.setCurrency(TextNormalizer.normalize(req.currency()));
+        asset.setExchangeRate(req.exchangeRate());
+        asset.setPurchaseDate(checkedDate(req.purchaseDate(), "purchaseDate"));
+        asset.setLocation(req.locationId() == null ? null : locationService.requireForField(req.locationId(), "locationId"));
+        asset.setManager(req.managerId() == null ? null : managerService.requireForField(req.managerId(), "managerId"));
+        asset.setPlateNumber(TextNormalizer.normalize(req.plateNumber()));
         asset.setUsefulLifeYears(req.usefulLifeYears());
         asset.setExpectedExpiryDate(ExpiryCalculator.expectedExpiryDate(req.purchaseDate(), req.usefulLifeYears()));
-        asset.setSpecification(TextNormalizer.normalize(req.specification()));
-        asset.setAcquisitionType(TextNormalizer.normalize(req.acquisitionType()));
-        asset.setUnit(TextNormalizer.normalize(req.unit()));
         asset.setQuantity(req.quantity() == null ? 1 : req.quantity());
-        asset.setValueTwd(req.valueTwd());
-        asset.setValueUsd(req.valueUsd());
-        asset.setColor(TextNormalizer.normalize(req.color()));
+        asset.setPostingDate(checkedDate(req.postingDate(), "postingDate"));
+        asset.setExpenseYear(TextNormalizer.normalize(req.expenseYear()));
+        asset.setProcurementNo(TextNormalizer.normalize(req.procurementNo()));
+        asset.setScrapDate(checkedDate(req.scrapDate(), "scrapDate"));
+        asset.setImpairmentReason(TextNormalizer.normalize(req.impairmentReason()));
+        asset.setHandoverPlace(TextNormalizer.normalize(req.handoverPlace()));
+        asset.setDisposalMethod(TextNormalizer.normalize(req.disposalMethod()));
+        asset.setSubstituteService(req.substituteService());
+        asset.setRegionalProject(req.regionalProject());
         asset.setDescription(TextNormalizer.normalize(req.description()));
-        if (req.periodYear() != null || req.periodQuarter() != null) {
-            if (req.periodYear() == null || req.periodQuarter() == null) {
-                throw ApiException.invalidField("periodQuarter", "Year and quarter must be provided together");
-            }
-            asset.addPeriod(periodService.getOrCreate(req.periodYear(), req.periodQuarter()));
-        }
     }
 
     private static String requireText(String raw, String field, String message) {

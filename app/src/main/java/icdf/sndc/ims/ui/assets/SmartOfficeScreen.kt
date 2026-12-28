@@ -48,7 +48,14 @@ import icdf.sndc.ims.ui.agent.AgentChatViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.material3.HorizontalDivider
+import icdf.sndc.ims.data.AssetRepository
+import icdf.sndc.ims.data.remote.ReviewStatus
 import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.rememberCoroutineScope
 import icdf.sndc.ims.data.remote.AssetDto
@@ -63,7 +70,19 @@ import icdf.sndc.ims.ui.navigation.label
 /** 存放辦公室篩選選單中「尚未存放」的代表值。 */
 private const val NO_OFFICE_ID = "__no_office__"
 
-private const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+private val REVIEW_STATUSES = listOf(ReviewStatus.NEW, ReviewStatus.IN_USE, ReviewStatus.MODIFIED, ReviewStatus.DISPOSED)
+
+/** 系統的「儲存」畫面；檔案類型依匯出的檔案而定（Excel、CSV 或 ZIP）。 */
+private class SaveFile : ActivityResultContract<AssetRepository.ExportedFile, Uri?>() {
+    override fun createIntent(context: Context, input: AssetRepository.ExportedFile): Intent =
+        Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(input.mimeType)
+            .putExtra(Intent.EXTRA_TITLE, input.fileName)
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+        intent?.data.takeIf { resultCode == Activity.RESULT_OK }
+}
 
 /** 智慧辦公室管理系統主畫面：搜尋、清單、CRUD 選單（規格書第 8.3、8.4 節）。 */
 @Composable
@@ -88,8 +107,8 @@ fun SmartOfficeScreen(
     val agentState by agentViewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    // 匯出：伺服器產生 .xlsx 後，讓使用者選擇存檔位置（Android 系統的「儲存」畫面）
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(XLSX_MIME)) { uri ->
+    // 匯出：伺服器產生檔案後，讓使用者選擇存檔位置（Android 系統的「儲存」畫面）
+    val saveLauncher = rememberLauncherForActivityResult(SaveFile()) { uri ->
         val file = viewModel.state.value.pendingExport
         if (uri == null || file == null) {
             viewModel.exportHandled(saved = false)
@@ -97,7 +116,7 @@ fun SmartOfficeScreen(
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use { it.write(file.bytes) } != null
+                        context.contentResolver.openOutputStream(uri)?.use { out -> file.file.inputStream().use { it.copyTo(out) } } != null
                     }.getOrDefault(false)
                 }
                 viewModel.exportHandled(saved = ok, error = if (ok) null else tr("無法寫入檔案，請換一個位置再試一次", "Could not save the file. Please choose another location."))
@@ -105,7 +124,7 @@ fun SmartOfficeScreen(
         }
     }
     LaunchedEffect(state.pendingExport) {
-        state.pendingExport?.let { saveLauncher.launch(it.fileName) }
+        state.pendingExport?.let { saveLauncher.launch(it) }
     }
 
     // AI 助理完成修改／刪除後，重新載入清單
@@ -117,11 +136,10 @@ fun SmartOfficeScreen(
     LaunchedEffect(Unit) {
         viewModel.refresh()
         viewModel.loadOptions()
-        viewModel.loadPeriods()
     }
     LaunchedEffect(state.message) {
         state.message?.let {
-            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
             viewModel.messageShown()
         }
     }
@@ -132,37 +150,33 @@ fun SmartOfficeScreen(
             TextButton(onClick = onBack) { Text(tr("← 首頁", "← Home")) }
             Text(tr("智慧辦公室管理系統", "Smart Office"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             LanguageToggle()
-            Box {
-                Button(onClick = { crudMenu = true }) { Text("CRUD") }
+            if (viewModel.isAdmin) Box {
+                Button(onClick = { crudMenu = true }) { Text(tr("管理", "Manage")) }
                 DropdownMenu(expanded = crudMenu, onDismissRequest = { crudMenu = false }) {
-                    DropdownMenuItem(text = { Text(tr("新增資產（Create）", "Create asset")) }, onClick = { crudMenu = false; onCreate() })
-                    DropdownMenuItem(text = { Text(tr("查詢資產（Read）", "Search assets")) }, onClick = {
-                        crudMenu = false; viewModel.setMode(PickMode.VIEW)
-                        Toast.makeText(context, tr("在上方輸入名稱或編號後按「搜尋」", "Type a name or code above, then tap Search"), Toast.LENGTH_SHORT).show()
-                    })
-                    DropdownMenuItem(text = { Text(tr("修改資產（Update）", "Edit asset")) }, onClick = { crudMenu = false; viewModel.setMode(PickMode.EDIT) })
-                    DropdownMenuItem(text = { Text(tr("刪除資產（Delete）", "Delete asset")) }, onClick = { crudMenu = false; viewModel.setMode(PickMode.DELETE) })
-                    DropdownMenuItem(text = { Text(tr("匯入 Excel／CSV", "Import Excel/CSV")) }, onClick = { crudMenu = false; showImport = true })
+                    DropdownMenuItem(text = { Text(tr("新增資產", "Create asset")) }, onClick = { crudMenu = false; onCreate() })
+                    DropdownMenuItem(text = { Text(tr("修改資產", "Edit asset")) }, onClick = { crudMenu = false; viewModel.setMode(PickMode.EDIT) })
+                    DropdownMenuItem(text = { Text(tr("刪除新增的資產", "Delete a new asset")) }, onClick = { crudMenu = false; viewModel.setMode(PickMode.DELETE) })
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text(tr("匯入 ICDF 資產檔", "Import ICDF file")) }, onClick = { crudMenu = false; showImport = true })
+                    DropdownMenuItem(text = { Text(tr("匯出", "Export")) }, onClick = { crudMenu = false; viewModel.startExport() })
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text(tr("新增 → 使用中", "New → In use")) }, onClick = { crudMenu = false; viewModel.startReview(ReviewStatus.NEW) })
+                    DropdownMenuItem(text = { Text(tr("已修改 → 使用中", "Modified → In use")) }, onClick = { crudMenu = false; viewModel.startReview(ReviewStatus.MODIFIED) })
+                    DropdownMenuItem(text = { Text(tr("清除已報銷資產", "Purge written-off assets")) }, onClick = { crudMenu = false; viewModel.startReview(ReviewStatus.DISPOSED) })
                 }
             }
         }
 
-        // 盤點期別：預設「全部」；先選年度，季度選單才會出現該年度有的季度
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LabeledDropdown(
-                text = state.year?.let { tr("$it 年", "$it") } ?: tr("全部年度", "All years"),
-                options = listOf<Pair<Int?, String>>(null to tr("全部年度", "All years")) + state.yearOptions.map { it to tr("$it 年", "$it") },
-                enabled = true,
-                onSelect = viewModel::setYear,
-                modifier = Modifier.weight(1f),
-            )
-            LabeledDropdown(
-                text = state.quarter?.let { "Q$it" } ?: tr("全部季度", "All quarters"),
-                options = listOf<Pair<Int?, String>>(null to tr("全部季度", "All quarters")) + state.quarterOptions.map { it to tr("Q$it（第 $it 季）", "Q$it") },
-                enabled = state.year != null,
-                onSelect = viewModel::setQuarter,
-                modifier = Modifier.weight(1f),
-            )
+        // 審核狀態
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = state.reviewStatus == null, onClick = { viewModel.setReviewStatus(null) }, label = { Text(tr("全部", "All")) })
+            REVIEW_STATUSES.forEach { status ->
+                FilterChip(
+                    selected = state.reviewStatus == status,
+                    onClick = { viewModel.setReviewStatus(status) },
+                    label = { Text(AssetFormat.reviewLabel(status) + (state.reviewCounts[status]?.let { " $it" } ?: "")) },
+                )
+            }
         }
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -202,7 +216,7 @@ fun SmartOfficeScreen(
             FilterPanel(
                 state = state,
                 onPickLocation = { filterPicker = "location" },
-                onPickCustodian = { filterPicker = "custodian" },
+                onPickCustodian = if (viewModel.isAdmin) { { filterPicker = "custodian" } } else null,
                 onPickOffice = { filterPicker = "office" },
                 onExpiry = viewModel::setExpiry,
             )
@@ -212,7 +226,7 @@ fun SmartOfficeScreen(
             Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (state.mode == PickMode.EDIT) tr("請點選要修改的資產", "Tap the asset to edit") else tr("請點選要刪除的資產", "Tap the asset to delete"),
+                        if (state.mode == PickMode.EDIT) tr("請點選要修改的資產", "Tap the asset to edit") else tr("請點選要刪除的資產（只限「新增」）", "Tap the new asset to delete"),
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = { viewModel.setMode(PickMode.VIEW) }) { Text(tr("取消", "Cancel")) }
@@ -222,33 +236,19 @@ fun SmartOfficeScreen(
 
         if (state.selected.isNotEmpty()) {
             Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.small) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("已選 ${state.selected.size} 筆", "${state.selected.size} selected"), modifier = Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("已選 ${state.selected.size} 筆", "${state.selected.size} selected"))
                     TextButton(onClick = viewModel::selectAllLoaded) { Text(tr("全選", "Select all")) }
                     TextButton(onClick = viewModel::clearSelection) { Text(tr("清除", "Clear")) }
-                    TextButton(onClick = viewModel::startStoreOffice) { Text(tr("存放辦公室", "Store in office")) }
-                    Box {
-                        var exportMenu by remember { mutableStateOf(false) }
-                        Button(onClick = { exportMenu = true }, enabled = !state.exporting) {
-                            Text(if (state.exporting) tr("匯出中…", "Exporting…") else tr("匯出 ▾", "Export ▾"))
-                        }
-                        DropdownMenu(expanded = exportMenu, onDismissRequest = { exportMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(tr("財產清單（主管格式）", "Asset list (supervisor format)")) },
-                                onClick = { exportMenu = false; viewModel.exportSelected() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(tr("報銷核算", "Write-off list (報銷核算)")) },
-                                onClick = { exportMenu = false; viewModel.startWriteOff() },
-                            )
-                        }
-                    }
+                    TextButton(onClick = viewModel::startStoreOffice) { Text(tr("存放位置", "Stored in")) }
+                    TextButton(onClick = viewModel::startWriteOff) { Text(tr("報銷", "Write off")) }
+                    TextButton(onClick = viewModel::startExport) { Text(tr("匯出", "Export")) }
                 }
             }
         }
 
         Text(
-            (state.periodLabel?.let { tr("$it：", "$it: ") } ?: "") + tr("共 ${state.totalItems} 筆紀錄", "${state.totalItems} records"),
+            tr("共 ${state.totalItems} 筆紀錄", "${state.totalItems} records"),
             style = MaterialTheme.typography.bodyMedium,
         )
 
@@ -263,7 +263,7 @@ fun SmartOfficeScreen(
                     }
                 state.items.isEmpty() ->
                     Text(
-                        if (!state.hasFilters) tr("目前沒有資產紀錄。點右上角「CRUD」→「新增資產」開始建立。", "No assets yet. Tap CRUD → Create asset, or import an Excel file.") else tr("找不到符合條件的資產。", "No assets match these filters."),
+                        if (!state.hasFilters) tr("目前沒有資產紀錄。管理者可從右上角「管理」匯入 ICDF 資產檔。", "No assets yet. An admin can import the ICDF file from Manage.") else tr("找不到符合條件的資產。", "No assets match these filters."),
                         modifier = Modifier.align(Alignment.Center),
                     )
                 else -> LazyColumn(
@@ -276,12 +276,12 @@ fun SmartOfficeScreen(
                     items(state.items, key = { it.id }) { asset ->
                         AssetCard(
                             asset = asset,
-                            checked = asset.id in state.selected,
+                            checked = if (viewModel.isAdmin) asset.id in state.selected else null,
                             onCheckedChange = { viewModel.toggleSelected(asset) },
                         ) {
                             when (state.mode) {
                                 PickMode.VIEW -> onOpen(asset.id)
-                                PickMode.EDIT -> { viewModel.setMode(PickMode.VIEW); onEdit(asset.id) }
+                                PickMode.EDIT -> if (viewModel.canEdit(asset)) { viewModel.setMode(PickMode.VIEW); onEdit(asset.id) }
                                 PickMode.DELETE -> viewModel.requestDelete(asset)
                             }
                         }
@@ -310,6 +310,9 @@ fun SmartOfficeScreen(
     }
 
     state.writeOff?.let { WriteOffDialog(it, viewModel) }
+    state.unsavedWriteOff?.let { UnsavedWriteOffDialog(onSave = viewModel::retrySaveWriteOff, onDiscard = viewModel::discardWriteOffFile) }
+    state.exportDraft?.let { ExportDialog(it, state, viewModel) }
+    state.review?.let { ReviewDialog(it, viewModel) }
 
     state.storeOffice?.let { draft ->
         StoreOfficeDialog(
@@ -324,10 +327,9 @@ fun SmartOfficeScreen(
         AssetImportDialog(
             viewModel = importViewModel,
             onDismiss = { showImport = false },
-            onImported = { y, q ->
+            onImported = {
                 showImport = false
-                viewModel.loadOptions()
-                viewModel.showPeriod(y, q)
+                viewModel.onImported()
             },
         )
     }
@@ -342,7 +344,7 @@ fun SmartOfficeScreen(
     }
 
     when (filterPicker) {
-        "location" -> FilterPickerDialog(tr("依存放位置篩選", "Filter by location"), state.locationOptions, state.location,
+        "location" -> FilterPickerDialog(tr("依放置地點篩選", "Filter by location"), state.locationOptions, state.location,
             onSelect = { viewModel.setLocation(it); filterPicker = null }, onDismiss = { filterPicker = null })
         "custodian" -> FilterPickerDialog(tr("依保管人篩選", "Filter by custodian"), state.custodianOptions, state.custodian,
             onSelect = { viewModel.setCustodian(it); filterPicker = null }, onDismiss = { filterPicker = null })
@@ -350,7 +352,7 @@ fun SmartOfficeScreen(
             // 第一項「全部」由 FilterPickerDialog 提供；第二項為「尚未存放」
             val noOffice = RefDto(NO_OFFICE_ID, tr("尚未存放", "Not stored yet"))
             FilterPickerDialog(
-                tr("依存放辦公室篩選", "Filter by office"),
+                tr("依存放位置篩選", "Filter by stored office"),
                 listOf(noOffice) + state.officeOptions.map { RefDto(it.id, it.label()) },
                 if (state.noOffice) noOffice else state.office,
                 onSelect = {
@@ -373,7 +375,8 @@ fun SmartOfficeScreen(
 private fun FilterPanel(
     state: AssetListUiState,
     onPickLocation: () -> Unit,
-    onPickCustodian: () -> Unit,
+    /** null：免登入檢視不提供保管人篩選。 */
+    onPickCustodian: (() -> Unit)?,
     onPickOffice: () -> Unit,
     onExpiry: (ExpiryFilter) -> Unit,
 ) {
@@ -381,15 +384,15 @@ private fun FilterPanel(
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onPickLocation, modifier = Modifier.weight(1f)) {
-                    Text(tr("位置：", "Location: ") + (state.location?.name ?: tr("全部", "All")), maxLines = 1)
+                    Text(tr("放置地點：", "Location: ") + (state.location?.name ?: tr("全部", "All")), maxLines = 1)
                 }
-                OutlinedButton(onClick = onPickCustodian, modifier = Modifier.weight(1f)) {
+                if (onPickCustodian != null) OutlinedButton(onClick = onPickCustodian, modifier = Modifier.weight(1f)) {
                     Text(tr("保管人：", "Custodian: ") + (state.custodian?.name ?: tr("全部", "All")), maxLines = 1)
                 }
             }
             OutlinedButton(onClick = onPickOffice, modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    tr("存放辦公室：", "Office: ") + when {
+                    tr("存放位置：", "Stored in: ") + when {
                         state.noOffice -> tr("尚未存放", "Not stored yet")
                         state.office != null -> state.office.name
                         else -> tr("全部", "All")
@@ -405,6 +408,17 @@ private fun FilterPanel(
             }
         }
     }
+}
+
+@Composable
+private fun ReviewBadge(status: String) {
+    val color = when (status) {
+        ReviewStatus.NEW -> MaterialTheme.colorScheme.primary
+        ReviewStatus.MODIFIED -> MaterialTheme.colorScheme.tertiary
+        ReviewStatus.DISPOSED -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Text(AssetFormat.reviewLabel(status), color = color, style = MaterialTheme.typography.labelLarge)
 }
 
 @Composable
@@ -436,17 +450,15 @@ internal fun AssetCard(asset: AssetDto, checked: Boolean?, onCheckedChange: (Boo
                 Text(asset.specification, style = MaterialTheme.typography.bodySmall, maxLines = 1)
             }
             Text(
-                tr("保管人", "Custodian") + "：${asset.manager?.name ?: "—"}　" + tr("位置", "Location") + "：${asset.location?.name ?: "—"}",
+                // 免登入檢視收不到保管人
+                (asset.manager?.let { tr("保管人：", "Custodian: ") + it.name + "　" } ?: "") + tr("放置地點：", "Location: ") + (asset.location?.name ?: "—"),
                 style = MaterialTheme.typography.bodyMedium,
             )
-            asset.office?.let { Text(tr("存放辦公室：", "Office: ") + it.label(), style = MaterialTheme.typography.bodySmall) }
-            if (!asset.color.isNullOrBlank()) Text(tr("顏色：${asset.color}", "Color: ${asset.color}"), style = MaterialTheme.typography.bodySmall)
+            asset.office?.let { Text(tr("存放位置：", "Stored in: ") + it.label(), style = MaterialTheme.typography.bodySmall) }
+            ReviewBadge(asset.reviewStatus)
             ExpiryBadge(asset.expiryStatus)
             if (asset.expectedExpiryDate != null) {
-                Text(tr("預計到期：${AssetFormat.isoToDisplay(asset.expectedExpiryDate)}", "Expires: ${AssetFormat.isoToDisplay(asset.expectedExpiryDate)}"), style = MaterialTheme.typography.bodySmall)
-            }
-            if (asset.periods.isNotEmpty()) {
-                Text(tr("盤點期別：", "Periods: ") + asset.periods.joinToString("、") { it.label }, style = MaterialTheme.typography.bodySmall)
+                Text(tr("預計到期：${asset.expectedExpiryDate}", "Expires: ${asset.expectedExpiryDate}"), style = MaterialTheme.typography.bodySmall)
             }
         }
         }

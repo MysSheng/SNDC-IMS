@@ -24,7 +24,7 @@ public class PendingActionStore {
 
     /** 已解析的修改內容：欄位為 null 代表不修改。locationId／managerId 已確認存在。 */
     public record ResolvedChanges(
-            String assetCode, String itemName, String techMission, String color, String description,
+            String assetCode, String itemName, String techMission, String description,
             UUID locationId, UUID managerId, java.time.LocalDate purchaseDate,
             java.math.BigDecimal usefulLifeYears, Integer quantity, String specification, String unit) {}
 

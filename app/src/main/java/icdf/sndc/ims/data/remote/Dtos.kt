@@ -22,8 +22,12 @@ data class LoginRequest(
 data class UserDto(
     val id: String,
     val username: String,
+    /** ADMIN：可新增、修改、匯入匯出；USER：免登入檢視。 */
+    val role: String = "USER",
     val createdAt: String? = null,
-)
+) {
+    val isAdmin: Boolean get() = role == "ADMIN"
+}
 
 @Serializable
 data class AuthResponse(

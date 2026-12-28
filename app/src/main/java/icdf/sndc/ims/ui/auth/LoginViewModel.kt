@@ -15,6 +15,8 @@ import kotlinx.coroutines.launch
 
 data class LoginUiState(
     val username: String = "",
+    /** true：已記住上次登入的使用者，只需要輸入 PIN。 */
+    val remembered: Boolean = false,
     val pin: String = "",
     val usernameError: String? = null,
     val pinError: String? = null,
@@ -28,17 +30,31 @@ class LoginViewModel(private val repo: AuthRepository) : ViewModel() {
     val state: StateFlow<LoginUiState> = _state.asStateFlow()
 
     init {
-        // 預先填入上次登入的使用者名稱
+        // 記住上次登入的使用者，只需要輸入 PIN
         viewModelScope.launch {
             val last = repo.lastUsername.first()
             if (!last.isNullOrBlank() && _state.value.username.isEmpty()) {
-                _state.update { it.copy(username = last) }
+                _state.update { it.copy(username = last, remembered = true) }
             }
         }
     }
 
     fun onUsernameChange(v: String) = _state.update { it.copy(username = v, usernameError = null, message = null) }
     fun onPinChange(v: String) = _state.update { it.copy(pin = v, pinError = null, message = null) }
+
+    /** 換另一個帳號登入。 */
+    fun switchUser() = _state.update { LoginUiState() }
+
+    /** 免登入檢視：只能查看資產。 */
+    fun viewAsGuest() {
+        _state.update { it.copy(loading = true, message = null) }
+        viewModelScope.launch {
+            when (val r = repo.guest()) {
+                is ApiResult.Success -> _state.update { it.copy(loading = false) }
+                is ApiResult.Failure -> _state.update { it.copy(loading = false, message = r.error.toUserMessage()) }
+            }
+        }
+    }
 
     fun submit() {
         val s = _state.value

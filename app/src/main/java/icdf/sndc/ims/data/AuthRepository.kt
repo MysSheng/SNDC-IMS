@@ -26,6 +26,11 @@ class AuthRepository(
         safeApiCall(json) { api.register(RegisterRequest(username.trim(), pin, pinConfirm, code.trim())) }
             .also { onAuthenticated(it) }
 
+    /** 免登入檢視；不會覆蓋記住的使用者名稱。 */
+    suspend fun guest(): ApiResult<AuthResponse> = safeApiCall(json) { api.guest() }.also {
+        if (it is ApiResult.Success) session.start(it.data.accessToken, it.data.user)
+    }
+
     fun logout() = session.clear()
 
     private suspend fun onAuthenticated(result: ApiResult<AuthResponse>) {

@@ -7,85 +7,132 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class RefDto(val id: String, val name: String)
 
+/** 審核狀態（軟體自用，不會匯出）。 */
+object ReviewStatus {
+    const val NEW = "NEW"
+    const val IN_USE = "IN_USE"
+    const val MODIFIED = "MODIFIED"
+    const val DISPOSED = "DISPOSED"
+}
+
+/** 欄位對應 ICDF 資產檔的 29 欄，另加上審核狀態與存放位置（office）。 */
 @Serializable
 data class AssetDto(
     val id: String,
     val assetCode: String,
     val itemName: String,
     val techMission: String? = null,
-    val manager: RefDto? = null,
+    val acquisitionType: String? = null,
+    /** 檔案中的「狀態」欄（例如正常），不是審核狀態。 */
+    val condition: String? = null,
+    val category: String? = null,
+    val projectName: String? = null,
+    val unit: String? = null,
+    val fundingSource: String? = null,
+    /** 只有 ADMIN 收得到。 */
+    val unitPrice: Double? = null,
+    val specification: String? = null,
+    val currency: String? = null,
+    val exchangeRate: Double? = null,
     val purchaseDate: String? = null,
+    /** 放置地點。 */
+    val location: RefDto? = null,
+    /** 保管人；只有 ADMIN 收得到。 */
+    val manager: RefDto? = null,
+    val plateNumber: String? = null,
     val usefulLifeYears: Double? = null,
     val expectedExpiryDate: String? = null,
-    /** EXPIRED／EXPIRING_SOON／VALID；缺少購置日期或年限時為 null。 */
+    /** EXPIRED／EXPIRING_SOON／VALID；缺少購買日期或年限時為 null。 */
     val expiryStatus: String? = null,
-    val location: RefDto? = null,
-    /** 存放辦公室（智慧導航平面圖上的房間）；尚未存放時為 null。 */
-    val office: OfficeRefDto? = null,
-    /** 規格及摘要。 */
-    val specification: String? = null,
-    /** 購置類型／經費來源。 */
-    val acquisitionType: String? = null,
-    val unit: String? = null,
     val quantity: Int = 1,
-    val valueTwd: Double? = null,
-    val valueUsd: Double? = null,
-    val color: String? = null,
+    val postingDate: String? = null,
+    val expenseYear: String? = null,
+    val procurementNo: String? = null,
+    val scrapDate: String? = null,
+    val impairmentReason: String? = null,
+    val handoverPlace: String? = null,
+    val disposalMethod: String? = null,
+    val substituteService: Boolean? = null,
+    val regionalProject: Boolean? = null,
     val description: String? = null,
-    /** 這筆資產出現在哪些盤點期別的清單中（舊到新）。 */
-    val periods: List<PeriodRefDto> = emptyList(),
+    val reviewStatus: String = ReviewStatus.IN_USE,
+    /** 是否為只報銷部分數量時拆出來的紀錄。 */
+    val split: Boolean = false,
+    /** 存放位置（智慧導航平面圖上的房間）；尚未存放時為 null。 */
+    val office: OfficeRefDto? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,
 )
 
-@Serializable
-data class PeriodRefDto(val year: Int, val quarter: Int) {
-    val label: String get() = "${year}Q$quarter"
-}
-
-/** 使用年限、規格等選填欄位為 null 時不會送出（Json explicitNulls = false）。 */
+/** 為 null 的欄位不會送出（Json explicitNulls = false），後端視為空白。 */
 @Serializable
 data class AssetRequestDto(
     val assetCode: String,
     val itemName: String,
-    val techMission: String,
-    val managerId: String,
-    val purchaseDate: String,
-    val usefulLifeYears: Double?,
-    val locationId: String,
-    val specification: String?,
+    val techMission: String?,
     val acquisitionType: String?,
+    val condition: String?,
+    val category: String?,
+    val projectName: String?,
     val unit: String?,
+    val fundingSource: String?,
+    val unitPrice: Double?,
+    val specification: String?,
+    val currency: String?,
+    val exchangeRate: Double?,
+    val purchaseDate: String?,
+    val locationId: String?,
+    val managerId: String?,
+    val plateNumber: String?,
+    val usefulLifeYears: Double?,
     val quantity: Int,
-    val valueTwd: Double?,
-    val valueUsd: Double?,
-    val color: String?,
+    val postingDate: String?,
+    val expenseYear: String?,
+    val procurementNo: String?,
+    val scrapDate: String?,
+    val impairmentReason: String?,
+    val handoverPlace: String?,
+    val disposalMethod: String?,
+    val substituteService: Boolean?,
+    val regionalProject: Boolean?,
     val description: String?,
-    /** 選填；兩者需同時提供，會把資產加入該盤點期別。 */
-    val periodYear: Int? = null,
-    val periodQuarter: Int? = null,
 )
 
-/** GET /periods：所有盤點期別與資產筆數（新到舊）。 */
 @Serializable
-data class PeriodDto(val year: Int, val quarter: Int, val label: String, val assetCount: Long = 0)
+data class ImageDto(val id: String, val contentType: String? = null, val fileSize: Long = 0)
+
+@Serializable
+data class IdsRequestDto(val ids: List<String>)
+
+@Serializable
+data class ApproveRequestDto(val status: String, val ids: List<String>)
+
+@Serializable
+data class ReviewResultDto(val processed: Int = 0, val skipped: Int = 0)
+
+@Serializable
+data class ReviewSummaryDto(val counts: Map<String, Long> = emptyMap())
 
 @Serializable
 data class ImportErrorDto(val sheet: String? = null, val row: Int? = null, val assetCode: String? = null, val message: String)
+
+@Serializable
+data class PendingChangeDto(val assetCode: String, val itemName: String, val reviewStatus: String)
 
 /** 匯入預覽：token 為 null 代表有錯誤，不能確認。 */
 @Serializable
 data class ImportPreviewDto(
     val token: String? = null,
     val fileName: String? = null,
-    val year: Int,
-    val quarter: Int,
-    val period: String,
-    val techMission: String? = null,
     val totalRows: Int = 0,
     val createCount: Int = 0,
     val updateCount: Int = 0,
-    val restoreCount: Int = 0,
+    /** 檔案中沒有、匯入後會從清單移除的筆數。 */
+    val removeCount: Int = 0,
+    val removeWithPhotos: Int = 0,
+    /** 會被覆蓋的本地變更（尚未審核）。 */
+    val pendingCount: Int = 0,
+    val pendingChanges: List<PendingChangeDto> = emptyList(),
     val newLocations: List<String> = emptyList(),
     val newCustodians: List<String> = emptyList(),
     val errorCount: Int = 0,
@@ -93,10 +140,16 @@ data class ImportPreviewDto(
 )
 
 @Serializable
-data class ImportResultDto(val period: String, val created: Int, val updated: Int, val restored: Int)
+data class ImportResultDto(val created: Int, val updated: Int, val removed: Int)
 
+/** ids 與 reviewStatuses 皆為 null 代表全部。 */
 @Serializable
-data class ExportRequestDto(val ids: List<String>, val year: Int? = null, val quarter: Int? = null)
+data class ExportRequestDto(
+    val ids: List<String>? = null,
+    val reviewStatuses: List<String>? = null,
+    /** XLSX 或 CSV；null 為 XLSX。 */
+    val format: String? = null,
+)
 
 @Serializable
 data class PageDto<T>(
@@ -119,23 +172,12 @@ data class ManagerDto(val id: String, val displayName: String, val userId: Strin
 @Serializable
 data class CreateManagerRequest(val displayName: String)
 
-/** 報銷核算的一列：remarks 為 null 時沿用資產目前的備註。 */
+/** quantity 小於資產數量時，後端會拆成兩筆。 */
 @Serializable
-data class WriteOffItemDto(val id: String, val remarks: String? = null)
+data class WriteOffItemDto(val id: String, val quantity: Int, val reason: String)
 
 @Serializable
-data class WriteOffExportRequestDto(
-    val items: List<WriteOffItemDto>,
-    /** 計畫名稱（標題列），例如「索馬利蘭政府資料中心與資訊安全能提升計畫」。 */
-    val title: String? = null,
-    val year: Int? = null,
-    val quarter: Int? = null,
-    /**
-     * true：把非空白的備註寫回資產。不設預設值，確保 false 時也會送出
-     * （kotlinx.serialization 預設不送出等於預設值的欄位）。
-     */
-    val saveRemarks: Boolean,
-)
+data class WriteOffRequestDto(val items: List<WriteOffItemDto>, val title: String)
 
 /** 資產上的存放辦公室；siteCode 對應 NavLocation.id，floor 為「1F」，roomCode 為平面圖的房間 id。 */
 @Serializable

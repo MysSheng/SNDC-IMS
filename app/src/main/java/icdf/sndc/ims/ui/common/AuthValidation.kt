@@ -36,12 +36,19 @@ fun AppError.toUserMessage(): String = when (this) {
     is AppError.Auth -> when (code) {
         "INVALID_CREDENTIALS" -> tr("使用者名稱或 PIN 碼錯誤。", "Wrong username or PIN.")
         "INVALID_REGISTRATION_CODE" -> tr("團部通行碼錯誤。", "Wrong department access code.")
+        "FORBIDDEN" -> tr("這項功能需要登入管理者帳號。", "This requires an administrator account.")
         "TOO_MANY_ATTEMPTS" -> tr("錯誤次數過多，請 15 分鐘後再試。", "Too many attempts. Try again in 15 minutes.")
         else -> tr("登入已失效，請重新登入。", "Your session has expired. Please log in again.")
     }
     is AppError.Validation -> when (code) {
         "USERNAME_TAKEN" -> tr("此使用者名稱已被使用。", "This username is already taken.")
         "ACTION_NOT_FOUND" -> tr("這個動作已失效（超過 10 分鐘或已執行過），請重新提出需求。", "This action has expired (over 10 minutes old or already done). Please ask again.")
+        "DELETE_NOT_ALLOWED" -> tr("只有「新增」的資產可以直接刪除，其他請使用「報銷」。", "Only newly added assets can be deleted. Use write-off for the others.")
+        "ASSET_DISPOSED" -> tr("這筆資產已報銷，請先撤回報銷再修改。", "This asset is written off. Withdraw the write-off before editing.")
+        "WRITE_OFF_NOT_ALLOWED" -> tr("「新增」的資產請直接刪除；已報銷的資產請先撤回報銷。", "Delete newly added assets instead. For assets already written off, withdraw the write-off first.")
+        "PENDING_LOCAL_CHANGES" -> tr("有尚未審核的本地變更，匯入會覆蓋它們。", "There are unreviewed local changes that the import would overwrite.")
+        "IMPORT_NOT_FOUND" -> tr("檢查結果已失效（超過 10 分鐘）。", "The check has expired (over 10 minutes old).")
+        "IMAGE_LIMIT_REACHED" -> tr("每筆資產最多 10 張照片。", "An asset can have at most 10 photos.")
         "NOT_FOUND" -> tr("找不到這筆資料，可能已被刪除。", "Not found. It may have been deleted.")
         else -> tr("輸入資料有誤，請檢查後再試。", "Some input is invalid. Please check and try again.")
     }
