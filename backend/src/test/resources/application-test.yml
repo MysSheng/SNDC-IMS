@@ -6,6 +6,7 @@ spring:
     driver-class-name: org.h2.Driver
 app:
   timezone: UTC
+  image-storage-path: build/test-images
   auth:
     jwt-secret: test-only-secret-0123456789-abcdefghijklmnop
     jwt-expiration: PT1H

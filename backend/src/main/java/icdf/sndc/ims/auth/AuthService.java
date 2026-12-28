@@ -8,10 +8,12 @@ import icdf.sndc.ims.common.ApiException;
 import icdf.sndc.ims.common.TextNormalizer;
 import icdf.sndc.ims.config.AuthProperties;
 import icdf.sndc.ims.security.JwtService;
+import icdf.sndc.ims.user.Role;
 import icdf.sndc.ims.user.User;
 import icdf.sndc.ims.user.UserRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,6 +24,7 @@ import java.util.UUID;
 @Service
 public class AuthService {
 
+    static final String GUEST_NAME = "檢視者";
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -77,8 +80,19 @@ public class AuthService {
         return toAuthResponse(user);
     }
 
+    public AuthResponse guest() {
+        UUID id = UUID.randomUUID();
+        JwtService.IssuedToken token = jwtService.issue(id, GUEST_NAME, Role.USER);
+        return new AuthResponse(token.value(), "Bearer", token.expiresAt(),
+                new UserResponse(id, GUEST_NAME, Role.USER, null));
+    }
+
     @Transactional(readOnly = true)
-    public UserResponse me(UUID userId) {
+    public UserResponse me(Jwt jwt) {
+        UUID userId = UUID.fromString(jwt.getSubject());
+        if (Role.USER.name().equals(jwt.getClaimAsString(JwtService.CLAIM_ROLE))) {
+            return new UserResponse(userId, GUEST_NAME, Role.USER, null);
+        }
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED",
                         "Authentication required or token is invalid"));
@@ -93,7 +107,7 @@ public class AuthService {
     }
 
     private static UserResponse toUserResponse(User user) {
-        return new UserResponse(user.getId(), user.getUsername(), user.getCreatedAt());
+        return new UserResponse(user.getId(), user.getUsername(), user.getRole(), user.getCreatedAt());
     }
 
     /** 使用者名稱：NFKC 正規化並去除前後空白；區分大小寫。 */

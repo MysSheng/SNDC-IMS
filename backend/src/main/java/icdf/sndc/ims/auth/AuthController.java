@@ -15,8 +15,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.UUID;
-
 @RestController
 @RequestMapping("/api/v1/auth")
 public class AuthController {
@@ -38,8 +36,14 @@ public class AuthController {
         return authService.login(request);
     }
 
+    /** 免登入檢視：發給只能讀取的 Token，不建立帳號。 */
+    @PostMapping("/guest")
+    public AuthResponse guest() {
+        return authService.guest();
+    }
+
     @GetMapping("/me")
     public UserResponse me(@AuthenticationPrincipal Jwt jwt) {
-        return authService.me(UUID.fromString(jwt.getSubject()));
+        return authService.me(jwt);
     }
 }

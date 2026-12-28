@@ -15,7 +15,7 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.UUID;
 
-/** 資產照片的中繼資料；圖片本體存於 Storage Provider，不存 PostgreSQL。API 於 Phase 3 實作。 */
+/** 資產照片的中繼資料；圖片本體存於 Storage Provider，不存 PostgreSQL。 */
 @Entity
 @Table(name = "asset_images")
 public class AssetImage {
@@ -51,6 +51,11 @@ public class AssetImage {
         this.originalFilename = originalFilename;
         this.contentType = contentType;
         this.fileSize = fileSize;
+    }
+
+    /** 拆分的紀錄合併回原資產時，照片一併移過去。 */
+    public void moveTo(Asset target) {
+        this.asset = target;
     }
 
     @PrePersist

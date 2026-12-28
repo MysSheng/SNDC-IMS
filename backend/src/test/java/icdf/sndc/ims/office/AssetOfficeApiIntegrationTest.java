@@ -50,6 +50,7 @@ class AssetOfficeApiIntegrationTest extends ApiTestSupport {
 
         perform(get("/api/v1/assets/" + a))
                 .andExpect(jsonPath("$.office.siteCode").value("data-center"))
+                .andExpect(jsonPath("$.reviewStatus").value("NEW"))
                 .andExpect(jsonPath("$.office.floor").value("1F"))
                 .andExpect(jsonPath("$.office.roomCode").value("R03"))
                 .andExpect(jsonPath("$.office.name").value("辦公室 R03"));
@@ -63,6 +64,14 @@ class AssetOfficeApiIntegrationTest extends ApiTestSupport {
         assertThat(count("SELECT COUNT(*) FROM asset_office_logs")).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT changed_by FROM asset_office_logs WHERE asset_id = ?", String.class,
                 UUID.fromString(a))).isEqualTo("存放員");
+    }
+
+    @Test
+    void storingDoesNotChangeReviewStatus() throws Exception {
+        String a = createAsset("O005", "桌子");
+        setReviewStatus("IN_USE");
+        assign(List.of(a), office("1F", "R03", null)).andExpect(status().isOk());
+        perform(get("/api/v1/assets/" + a)).andExpect(jsonPath("$.reviewStatus").value("IN_USE"));
     }
 
     @Test
@@ -197,14 +206,7 @@ class AssetOfficeApiIntegrationTest extends ApiTestSupport {
     }
 
     private Map<String, Object> assetBody(String code, String name) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("assetCode", code);
-        m.put("itemName", name);
-        m.put("techMission", "駐索馬利蘭技術團");
-        m.put("purchaseDate", "2024-01-15");
-        m.put("managerId", custodian);
-        m.put("locationId", location);
-        return m;
+        return assetBody(code, name, custodian, location);
     }
 
     private static Map<String, Object> office(String floor, String roomCode, String roomName) {

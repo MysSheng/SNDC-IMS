@@ -3,11 +3,12 @@ package icdf.sndc.ims.asset;
 import icdf.sndc.ims.common.RefDto;
 import icdf.sndc.ims.office.OfficeDtos.OfficeRef;
 import icdf.sndc.ims.office.OfficeDtos.OfficeTarget;
-import icdf.sndc.ims.period.PeriodDtos.PeriodRef;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
@@ -16,6 +17,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public final class AssetDtos {
@@ -23,10 +25,9 @@ public final class AssetDtos {
     private AssetDtos() {}
 
     /**
-     * 新增與修改共用（PUT 為整筆取代）。
-     * 必填：編號、名稱、所屬技術團、保管人、購置日期、存放位置。
-     * 選填：使用年限（未填則不計算到期日）、規格及摘要、購置類型、單位、數量（預設 1）、台幣、美金、顏色、備註。
-     * periodYear／periodQuarter：選填，兩者需同時提供；會把資產加入該盤點期別（不會移除既有期別）。
+     * 新增與修改共用（PUT 為整筆取代），欄位對應 ICDF 資產檔的 29 欄。
+     * 新增時的必填欄位由 AssetService.requireComplete 檢查；修改時只要求不可把原本有值的必填欄位清空，
+     * 因為匯入的資料可能本來就缺少部分欄位。
      */
     public record AssetRequest(
             @NotBlank(message = "Asset code is required")
@@ -37,120 +38,165 @@ public final class AssetDtos {
             @Size(max = 200, message = "Name must be at most 200 characters")
             String itemName,
 
-            @NotBlank(message = "Technical mission is required")
             @Size(max = 100, message = "Technical mission must be at most 100 characters")
             String techMission,
 
-            @NotNull(message = "Custodian is required")
+            @Size(max = 100, message = "Acquisition type must be at most 100 characters")
+            String acquisitionType,
+
+            @Size(max = 100, message = "Condition must be at most 100 characters")
+            String condition,
+
+            @Size(max = 100, message = "Category must be at most 100 characters")
+            String category,
+
+            @Size(max = 200, message = "Project must be at most 200 characters")
+            String projectName,
+
+            @Size(max = 20, message = "Unit must be at most 20 characters")
+            String unit,
+
+            @Size(max = 100, message = "Funding source must be at most 100 characters")
+            String fundingSource,
+
+            @DecimalMin(value = "0", message = "Unit price must not be negative")
+            @Digits(integer = 14, fraction = 2, message = "Unit price allows at most 14 digits and 2 decimal places")
+            BigDecimal unitPrice,
+
+            @Size(max = 2000, message = "Specification must be at most 2000 characters")
+            String specification,
+
+            @Size(max = 10, message = "Currency must be at most 10 characters")
+            String currency,
+
+            @DecimalMin(value = "0", inclusive = false, message = "Exchange rate must be greater than zero")
+            @Digits(integer = 10, fraction = 6, message = "Exchange rate allows at most 6 decimal places")
+            BigDecimal exchangeRate,
+
+            /** API 使用 ISO 格式 YYYY-MM-DD。 */
+            LocalDate purchaseDate,
+
+            /** 放置地點。 */
+            UUID locationId,
+
+            /** 保管人。 */
             UUID managerId,
 
-            /** API 使用 ISO 格式 YYYY-MM-DD；App 顯示為 YYYY/MM/DD。年份需為 2000–2999。 */
-            @NotNull(message = "Purchase date is required")
-            LocalDate purchaseDate,
+            @Size(max = 50, message = "Plate number must be at most 50 characters")
+            String plateNumber,
 
             @DecimalMin(value = "0", inclusive = false, message = "Useful life years must be greater than zero")
             @DecimalMax(value = "999.9", message = "Useful life years is too large")
             @Digits(integer = 3, fraction = 1, message = "Useful life years allows at most one decimal place")
             BigDecimal usefulLifeYears,
 
-            @NotNull(message = "Location is required")
-            UUID locationId,
-
-            @Size(max = 2000, message = "Specification must be at most 2000 characters")
-            String specification,
-
-            @Size(max = 100, message = "Acquisition type must be at most 100 characters")
-            String acquisitionType,
-
-            @Size(max = 20, message = "Unit must be at most 20 characters")
-            String unit,
-
             /** 未提供時預設為 1。 */
             @Positive(message = "Quantity must be greater than zero")
             Integer quantity,
 
-            @DecimalMin(value = "0", message = "Value must not be negative")
-            @Digits(integer = 12, fraction = 2, message = "Value allows at most 12 digits and 2 decimal places")
-            BigDecimal valueTwd,
+            LocalDate postingDate,
 
-            @DecimalMin(value = "0", message = "Value must not be negative")
-            @Digits(integer = 12, fraction = 2, message = "Value allows at most 12 digits and 2 decimal places")
-            BigDecimal valueUsd,
+            @Size(max = 20, message = "Expense year must be at most 20 characters")
+            String expenseYear,
 
-            @Size(max = 50, message = "Color must be at most 50 characters")
-            String color,
+            @Size(max = 100, message = "Procurement number must be at most 100 characters")
+            String procurementNo,
+
+            LocalDate scrapDate,
+
+            @Size(max = 500, message = "Impairment reason must be at most 500 characters")
+            String impairmentReason,
+
+            @Size(max = 200, message = "Handover place must be at most 200 characters")
+            String handoverPlace,
+
+            @Size(max = 200, message = "Disposal method must be at most 200 characters")
+            String disposalMethod,
+
+            Boolean substituteService,
+
+            Boolean regionalProject,
 
             @Size(max = 2000, message = "Description must be at most 2000 characters")
-            String description,
-
-            Integer periodYear,
-
-            Integer periodQuarter
+            String description
     ) {}
 
     public record AssetResponse(
             UUID id,
+            /** 財產編號；拆分報銷的紀錄為原本的編號。 */
             String assetCode,
             String itemName,
             String techMission,
-            RefDto manager,
+            String acquisitionType,
+            String condition,
+            String category,
+            String projectName,
+            String unit,
+            String fundingSource,
+            /** 只有 ADMIN 看得到。 */
+            BigDecimal unitPrice,
+            String specification,
+            String currency,
+            BigDecimal exchangeRate,
             LocalDate purchaseDate,
+            RefDto location,
+            /** 保管人；只有 ADMIN 看得到。 */
+            RefDto manager,
+            String plateNumber,
             BigDecimal usefulLifeYears,
             LocalDate expectedExpiryDate,
             ExpiryStatus expiryStatus,
-            RefDto location,
+            int quantity,
+            LocalDate postingDate,
+            String expenseYear,
+            String procurementNo,
+            LocalDate scrapDate,
+            String impairmentReason,
+            String handoverPlace,
+            String disposalMethod,
+            Boolean substituteService,
+            Boolean regionalProject,
+            String description,
+            /** 審核狀態（軟體自用）。 */
+            ReviewStatus reviewStatus,
+            /** 是否為拆分報銷產生的紀錄。 */
+            boolean split,
             /** 存放辦公室；尚未存放時為 null。 */
             OfficeRef office,
-            String specification,
-            String acquisitionType,
-            String unit,
-            int quantity,
-            BigDecimal valueTwd,
-            BigDecimal valueUsd,
-            String color,
-            String description,
-            List<PeriodRef> periods,
             Instant createdAt,
             Instant updatedAt
     ) {
         static AssetResponse from(Asset a, LocalDate today, int soonDays) {
             LocalDate expiry = ExpiryCalculator.expectedExpiryDate(a.getPurchaseDate(), a.getUsefulLifeYears());
             return new AssetResponse(
-                    a.getId(),
-                    a.getAssetCode(),
-                    a.getItemName(),
-                    a.getTechMission(),
-                    a.getManager() == null ? null : new RefDto(a.getManager().getId(), a.getManager().getDisplayName()),
-                    a.getPurchaseDate(),
-                    a.getUsefulLifeYears(),
-                    expiry,
-                    ExpiryStatus.of(expiry, today, soonDays),
+                    a.getId(), a.getOfficialCode(), a.getItemName(), a.getTechMission(), a.getAcquisitionType(),
+                    a.getCondition(), a.getCategory(), a.getProjectName(), a.getUnit(), a.getFundingSource(),
+                    a.getUnitPrice(), a.getSpecification(), a.getCurrency(), a.getExchangeRate(), a.getPurchaseDate(),
                     a.getLocation() == null ? null : new RefDto(a.getLocation().getId(), a.getLocation().getName()),
-                    OfficeRef.of(a.getOffice()),
-                    a.getSpecification(),
-                    a.getAcquisitionType(),
-                    a.getUnit(),
-                    a.getQuantity(),
-                    a.getValueTwd(),
-                    a.getValueUsd(),
-                    a.getColor(),
-                    a.getDescription(),
-                    a.getPeriodsSorted().stream().map(PeriodRef::of).toList(),
-                    a.getCreatedAt(),
-                    a.getUpdatedAt());
+                    a.getManager() == null ? null : new RefDto(a.getManager().getId(), a.getManager().getDisplayName()),
+                    a.getPlateNumber(), a.getUsefulLifeYears(), expiry, ExpiryStatus.of(expiry, today, soonDays),
+                    a.getQuantity(), a.getPostingDate(), a.getExpenseYear(), a.getProcurementNo(), a.getScrapDate(),
+                    a.getImpairmentReason(), a.getHandoverPlace(), a.getDisposalMethod(), a.getSubstituteService(),
+                    a.getRegionalProject(), a.getDescription(), a.getReviewStatus(), a.getSplitFromCode() != null,
+                    OfficeRef.of(a.getOffice()), a.getCreatedAt(), a.getUpdatedAt());
+        }
+
+        /** 給 USER（免登入檢視）的版本：移除單價與保管人。 */
+        public AssetResponse forViewer() {
+            return new AssetResponse(id, assetCode, itemName, techMission, acquisitionType, condition, category,
+                    projectName, unit, fundingSource, null, specification, currency, exchangeRate, purchaseDate, location,
+                    null, plateNumber, usefulLifeYears, expectedExpiryDate, expiryStatus, quantity, postingDate,
+                    expenseYear, procurementNo, scrapDate, impairmentReason, handoverPlace, disposalMethod,
+                    substituteService, regionalProject, description, reviewStatus, split, office, createdAt, updatedAt);
         }
     }
 
-    /**
-     * GET /assets 的查詢條件，全部選填且以 AND 組合。keyword 會同時比對名稱、編號與規格（部分符合）。
-     * year／quarter：盤點期別；只給 year 時為該年度任一季的清單，quarter 需搭配 year。
-     */
+    /** GET /assets 的查詢條件，全部選填且以 AND 組合。keyword 會同時比對名稱、編號與規格（部分符合）。 */
     public record AssetQuery(
             String keyword,
             String assetCode,
             String itemName,
             String techMission,
-            String color,
             UUID managerId,
             UUID locationId,
             ExpiryStatus expiryStatus,
@@ -159,63 +205,84 @@ public final class AssetDtos {
             LocalDate expiresFrom,
             LocalDate expiresTo,
             Integer minQuantity,
-            Integer year,
-            Integer quarter,
             /** 名稱完全符合其中任一個（AI 助理把「椅子／chair」對應到實際名稱，例如辦公椅、電腦椅）。 */
-            java.util.List<String> itemNames,
+            List<String> itemNames,
             /** 存放辦公室。 */
             UUID officeId,
             /** true：只列出尚未存放到任何辦公室的資產。 */
-            boolean noOffice
+            boolean noOffice,
+            ReviewStatus reviewStatus
     ) {
         /** 是否至少有一個條件（批次修改／刪除時必須有條件，避免誤刪全部）。 */
         public boolean hasAnyCondition() {
-            return keyword != null || assetCode != null || itemName != null || techMission != null || color != null
+            return keyword != null || assetCode != null || itemName != null || techMission != null
                     || managerId != null || locationId != null || expiryStatus != null || purchasedFrom != null
                     || purchasedTo != null || expiresFrom != null || expiresTo != null || minQuantity != null
-                    || year != null || (itemNames != null && !itemNames.isEmpty()) || officeId != null || noOffice;
+                    || (itemNames != null && !itemNames.isEmpty()) || officeId != null || noOffice
+                    || reviewStatus != null;
+        }
+
+        public AssetQuery withReviewStatus(ReviewStatus status) {
+            return new AssetQuery(keyword, assetCode, itemName, techMission, managerId, locationId, expiryStatus,
+                    purchasedFrom, purchasedTo, expiresFrom, expiresTo, minQuantity, itemNames, officeId, noOffice, status);
         }
     }
 
-    /** 勾選匯出：最多 1000 筆。year／quarter 選填，只用於標題列。 */
-    public record ExportRequest(
-            @jakarta.validation.constraints.NotEmpty(message = "Select at least one asset")
-            @Size(max = 1000, message = "At most 1000 assets per export")
-            List<@NotNull UUID> ids,
-            Integer year,
-            Integer quarter) {}
+    public enum ExportFormat { XLSX, CSV }
 
     /**
-     * 報銷核算匯出（規格書第 4.6 節）。items 依畫面順序；remarks 為匯出用的備註，null 代表沿用資產目前的備註。
-     * saveRemarks = true 時，同時把非空白的 remarks 寫回資產的備註。title 為計畫名稱（標題列）。
+     * 匯出 ICDF 格式的 29 欄。ids 有值時只匯出那些資產；否則依審核狀態匯出，兩者都沒有時匯出全部。
+     * format 未提供時為 XLSX。
      */
-    public record WriteOffExportRequest(
-            @jakarta.validation.constraints.NotEmpty(message = "Select at least one asset")
-            @Size(max = 1000, message = "At most 1000 assets per export")
-            List<@NotNull @jakarta.validation.Valid WriteOffItem> items,
+    public record ExportRequest(
+            @Size(max = 5000, message = "At most 5000 assets per export")
+            List<@NotNull UUID> ids,
+            List<@NotNull ReviewStatus> reviewStatuses,
+            ExportFormat format) {}
+
+    /** 報銷：把資產改為「已報銷」並產生報銷清單。title 為報銷清單的標題，也用來當檔名。 */
+    public record WriteOffRequest(
+            @NotEmpty(message = "Select at least one asset")
+            @Size(max = 1000, message = "At most 1000 assets per request")
+            List<@NotNull @Valid WriteOffItem> items,
+            @NotBlank(message = "Title is required")
             @Size(max = 200, message = "Title must be at most 200 characters")
-            String title,
-            Integer year,
-            Integer quarter,
-            /** 用 Boolean：欄位未送出時視為 false（Jackson 3 不允許基本型別 boolean 缺值）。 */
-            Boolean saveRemarks) {
+            String title) {}
 
-        public boolean shouldSaveRemarks() {
-            return Boolean.TRUE.equals(saveRemarks);
-        }
-    }
-
+    /** quantity 小於資產數量時會拆分；未提供代表全部報銷。 */
     public record WriteOffItem(
             @NotNull(message = "Asset id is required")
             UUID id,
-            @Size(max = 2000, message = "Remarks must be at most 2000 characters")
-            String remarks) {}
+            @Positive(message = "Quantity must be greater than zero")
+            Integer quantity,
+            @NotBlank(message = "Reason is required")
+            @Size(max = 500, message = "Reason must be at most 500 characters")
+            String reason) {}
+
+    public record IdsRequest(
+            @NotEmpty(message = "Select at least one asset")
+            @Size(max = 5000, message = "At most 5000 assets per request")
+            List<@NotNull UUID> ids) {}
+
+    /** 一次更新：status 為要處理的審核狀態（NEW 或 MODIFIED），ids 為使用者在畫面上確認過的資產。 */
+    public record ApproveRequest(
+            @NotNull(message = "Review status is required")
+            ReviewStatus status,
+            @NotEmpty(message = "Select at least one asset")
+            @Size(max = 5000, message = "At most 5000 assets per request")
+            List<@NotNull UUID> ids) {}
+
+    /** skipped：狀態已改變或不存在而沒有處理的筆數。 */
+    public record ReviewResult(int processed, int skipped) {}
+
+    /** 每種審核狀態的資產筆數。 */
+    public record ReviewSummary(Map<ReviewStatus, Long> counts) {}
 
     /**
      * 批次設定存放辦公室：office 為 null 代表清除。重複的 id 只處理一次。
      */
     public record AssignOfficeRequest(
-            @jakarta.validation.constraints.NotEmpty(message = "Select at least one asset")
+            @NotEmpty(message = "Select at least one asset")
             @Size(max = 1000, message = "At most 1000 assets per request")
             List<@NotNull UUID> assetIds,
             OfficeTarget office) {}

@@ -21,4 +21,9 @@ public record PageResponse<T>(
                 page.getTotalElements(),
                 page.getTotalPages());
     }
+
+    /** 保留分頁資訊，只轉換每一筆內容。 */
+    public <R> PageResponse<R> map(Function<T, R> mapper) {
+        return new PageResponse<>(items.stream().map(mapper).toList(), page, size, totalItems, totalPages);
+    }
 }

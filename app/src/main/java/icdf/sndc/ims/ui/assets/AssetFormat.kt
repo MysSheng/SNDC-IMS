@@ -1,37 +1,34 @@
 package icdf.sndc.ims.ui.assets
 
+import icdf.sndc.ims.data.remote.ReviewStatus
+import icdf.sndc.ims.ui.common.tr
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.time.format.ResolverStyle
-import icdf.sndc.ims.ui.common.tr
 
-/** 日期與數字的顯示／輸入轉換。畫面上的日期格式為 YYYY/MM/DD，API 為 YYYY-MM-DD。 */
+/** 日期與數字的顯示／輸入轉換。日期一律為 yyyy-mm-dd，與 ICDF 檔案及 API 相同。 */
 object AssetFormat {
-    private val DISPLAY: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu/MM/dd").withResolverStyle(ResolverStyle.STRICT)
-    private val ISO: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+    private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd").withResolverStyle(ResolverStyle.STRICT)
 
-    fun isoToDisplay(iso: String?): String =
-        iso?.let { runCatching { LocalDate.parse(it, ISO).format(DISPLAY) }.getOrNull() } ?: ""
+    /** 早期資產可能在 2000 年以前購置。 */
+    val YEARS = 1900..2999
 
-    /** 解析 YYYY/MM/DD；不合法回傳 null。 */
-    fun parseDisplayDate(text: String): LocalDate? =
+    /** 解析 yyyy-mm-dd；不合法回傳 null。 */
+    fun parseDate(text: String): LocalDate? =
         try {
-            LocalDate.parse(text.trim(), DISPLAY)
+            LocalDate.parse(text.trim(), DATE)
         } catch (e: DateTimeParseException) {
             null
         }
 
-    fun purchaseDateError(text: String): String? {
-        if (text.isBlank()) return tr("請選擇購置日期", "Select a purchase date")
-        val date = parseDisplayDate(text) ?: return tr("格式須為 2xxx/xx/xx，例如 2024/01/15", "Use the format 2xxx/xx/xx, e.g. 2024/01/15")
-        return if (date.year in 2000..2999) null else tr("年份須為 2000 至 2999", "Year must be between 2000 and 2999")
+    fun formatDate(date: LocalDate): String = date.format(DATE)
+
+    fun dateError(text: String): String? {
+        val date = parseDate(text) ?: return tr("格式須為 yyyy-mm-dd，例如 2024-01-15", "Use the format yyyy-mm-dd, e.g. 2024-01-15")
+        return if (date.year in YEARS) null else tr("年份須為 ${YEARS.first} 至 ${YEARS.last}", "Year must be between ${YEARS.first} and ${YEARS.last}")
     }
-
-    fun toIso(text: String): String = parseDisplayDate(text)!!.format(ISO)
-
-    fun toDisplay(date: LocalDate): String = date.format(DISPLAY)
 
     /** 日曆元件使用的 UTC 毫秒值 ↔ LocalDate。 */
     fun toEpochMillis(date: LocalDate): Long = date.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
@@ -51,30 +48,47 @@ object AssetFormat {
         }
     }
 
-    /** 金額為選填：0 以上、最多兩位小數，可含千分位逗號。 */
+    /** 0 以上、最多兩位小數，可含千分位逗號。 */
     fun moneyError(text: String): String? {
         if (text.isBlank()) return null
-        val v = text.replace(",", "").trim().toBigDecimalOrNull() ?: return tr("請輸入數字，例如 650 或 1,990.00", "Enter a number, e.g. 650 or 1,990.00")
+        val v = decimal(text) ?: return tr("請輸入數字，例如 650 或 1,990.00", "Enter a number, e.g. 650 or 1,990.00")
         return when {
             v < BigDecimal.ZERO -> tr("金額不可為負數", "Value cannot be negative")
             v.stripTrailingZeros().scale() > 2 -> tr("最多兩位小數", "At most two decimal places")
-            v.precision() - v.scale() > 12 -> tr("金額過大", "Value is too large")
+            v.precision() - v.scale() > 14 -> tr("金額過大", "Value is too large")
             else -> null
         }
     }
 
-    fun parseMoney(text: String): Double? = text.replace(",", "").trim().toBigDecimalOrNull()?.toDouble()
-
-    /** 650.0 顯示為 650，1990.5 顯示為 1990.5。 */
-    fun money(value: Double?): String =
-        value?.let { BigDecimal.valueOf(it).stripTrailingZeros().toPlainString() } ?: ""
+    fun rateError(text: String): String? {
+        if (text.isBlank()) return null
+        val v = decimal(text) ?: return tr("請輸入數字，例如 31.25", "Enter a number, e.g. 31.25")
+        return when {
+            v <= BigDecimal.ZERO -> tr("匯率必須大於 0", "The rate must be greater than 0")
+            v.stripTrailingZeros().scale() > 6 -> tr("最多六位小數", "At most six decimal places")
+            v.precision() - v.scale() > 8 -> tr("匯率過大", "The rate is too large")
+            else -> null
+        }
+    }
 
     fun quantityError(text: String): String? {
         val v = text.trim().toIntOrNull() ?: return tr("請輸入整數", "Enter a whole number")
         return if (v > 0) null else tr("數量必須大於 0", "Quantity must be greater than 0")
     }
 
-    /** 5.0 顯示為 5，2.5 顯示為 2.5。 */
-    fun years(value: Double?): String =
+    private fun decimal(text: String): BigDecimal? = text.replace(",", "").trim().toBigDecimalOrNull()
+
+    fun parseNumber(text: String): Double? = decimal(text)?.toDouble()
+
+    /** 650.0 顯示為 650，2.5 顯示為 2.5。 */
+    fun number(value: Double?): String =
         value?.let { BigDecimal.valueOf(it).stripTrailingZeros().toPlainString() } ?: ""
+
+    fun reviewLabel(status: String): String = when (status) {
+        ReviewStatus.NEW -> tr("新增", "New")
+        ReviewStatus.IN_USE -> tr("使用中", "In use")
+        ReviewStatus.MODIFIED -> tr("已修改", "Modified")
+        ReviewStatus.DISPOSED -> tr("已報銷", "Written off")
+        else -> status
+    }
 }

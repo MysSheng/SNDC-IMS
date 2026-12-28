@@ -13,6 +13,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /** 建立網路、偏好設定、Session 等共用物件。 */
@@ -54,6 +55,8 @@ class AppContainer(context: Context) {
         .build()
 
     val authRepository = AuthRepository(retrofit.create(AuthApi::class.java), session, userPreferences, json)
-    val assetRepository = AssetRepository(retrofit.create(AssetApi::class.java), json)
+    val assetRepository = AssetRepository(
+        retrofit.create(AssetApi::class.java), json, File(context.applicationContext.cacheDir, "exports"),
+    )
     val agentRepository = AgentRepository(retrofit.create(AgentApi::class.java), json)
 }

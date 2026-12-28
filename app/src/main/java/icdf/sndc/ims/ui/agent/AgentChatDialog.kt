@@ -50,7 +50,6 @@ import icdf.sndc.ims.R
 import icdf.sndc.ims.data.remote.AgentFiltersDto
 import icdf.sndc.ims.data.remote.AgentResponseDto
 import icdf.sndc.ims.data.remote.PendingActionDto
-import icdf.sndc.ims.ui.assets.AssetFormat
 import icdf.sndc.ims.ui.common.tr
 
 /** 小管家頭像（可重複使用於按鈕與對話中）。 */
@@ -108,7 +107,7 @@ fun AgentChatDialog(
                         MessageBubble(m, viewModel::review, onOpenAsset, onShowInList)
                     }
                     if (state.messages.size == 1) {
-                        item { ExampleChips(enabled = !state.sending, onPick = { viewModel.send(it) }) }
+                        item { ExampleChips(viewModel.examples, enabled = !state.sending, onPick = { viewModel.send(it) }) }
                     }
                     if (state.sending) {
                         item {
@@ -196,11 +195,11 @@ private fun ResponseDetails(
                 Column(Modifier.padding(8.dp)) {
                     Text("${a.itemName} × ${a.quantity}", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "${a.assetCode}　${a.manager?.name ?: "—"}　${a.location?.name ?: "—"}",
+                        listOfNotNull(a.assetCode, a.manager?.name, a.location?.name).joinToString("　"),
                         style = MaterialTheme.typography.bodySmall,
                     )
                     a.expectedExpiryDate?.let {
-                        Text(tr("到期：${AssetFormat.isoToDisplay(it)}", "Expires: ${AssetFormat.isoToDisplay(it)}") + when (a.expiryStatus) {
+                        Text(tr("到期：$it", "Expires: $it") + when (a.expiryStatus) {
                             "EXPIRED" -> tr("（已過使用年限）", " (past useful life)")
                             "EXPIRING_SOON" -> tr("（90 天內到期）", " (within 90 days)")
                             else -> ""
@@ -223,10 +222,10 @@ private fun ResponseDetails(
 }
 
 @Composable
-private fun ExampleChips(enabled: Boolean, onPick: (String) -> Unit) {
+private fun ExampleChips(examples: List<String>, enabled: Boolean, onPick: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(tr("可以試試：", "Try:"), style = MaterialTheme.typography.labelLarge)
-        AgentChatViewModel.EXAMPLES.forEach { ex ->
+        examples.forEach { ex ->
             OutlinedButton(onClick = { onPick(ex) }, enabled = enabled) { Text(ex) }
         }
     }

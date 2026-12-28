@@ -11,6 +11,10 @@ interface AuthApi {
     @POST("auth/login")
     suspend fun login(@Body body: LoginRequest): AuthResponse
 
+    /** 免登入檢視：取得只能讀取的 Token。 */
+    @POST("auth/guest")
+    suspend fun guest(): AuthResponse
+
     @GET("auth/me")
     suspend fun me(): UserDto
 }

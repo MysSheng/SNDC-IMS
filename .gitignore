@@ -41,3 +41,18 @@ local.properties
 /maps/
 # App 內的平面圖複本（開發時從 maps/ 手動複製）
 /app/src/main/assets/maps/
+
+# --- 本機備份與環境變數副本（含密碼、API 金鑰、平面圖） ---
+/env
+/backup/
+
+# --- 內部文件：部署方式與場域定位設計，不上傳公開 GitHub ---
+/docs/DEPLOY_TAILSCALE.md
+/docs/*.pdf
+
+# --- 資料庫備份與 App 簽章金鑰 ---
+*.dump
+*.backup
+*.sql.gz
+*.jks
+*.keystore

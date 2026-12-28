@@ -3,16 +3,14 @@ package icdf.sndc.ims.asset;
 import icdf.sndc.ims.asset.AssetImportDtos.ImportError;
 import icdf.sndc.ims.asset.AssetImportDtos.ImportPreview;
 import icdf.sndc.ims.asset.AssetImportDtos.ImportResult;
-import icdf.sndc.ims.asset.AssetSheetReader.Column;
+import icdf.sndc.ims.asset.AssetImportDtos.PendingChange;
 import icdf.sndc.ims.asset.AssetSheetReader.RawRow;
 import icdf.sndc.ims.common.ApiException;
-import icdf.sndc.ims.common.TextNormalizer;
+import icdf.sndc.ims.image.AssetImageRepository;
 import icdf.sndc.ims.location.Location;
 import icdf.sndc.ims.location.LocationRepository;
 import icdf.sndc.ims.manager.Manager;
 import icdf.sndc.ims.manager.ManagerRepository;
-import icdf.sndc.ims.period.InventoryPeriod;
-import icdf.sndc.ims.period.PeriodService;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,13 +18,16 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.DateTimeException;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -35,39 +36,43 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * 匯入主管的財產清單（規格書第 4.6 節）。兩個步驟：
+ * 匯入 ICDF 資產檔。檔案包含所有資產，因此匯入是完整覆蓋：
  * <ol>
- *   <li>preview：讀檔、逐列驗證、比對既有資料，回傳新增／更新筆數與錯誤；不寫入資料庫。</li>
- *   <li>confirm：在同一個交易中寫入預覽過的資料列；任一筆失敗則整批不寫入。</li>
+ *   <li>preview：讀檔、逐列驗證、比對既有資料；不寫入資料庫。</li>
+ *   <li>confirm：在同一個交易中寫入；任一筆失敗則整批不寫入。</li>
  * </ol>
- * 以財產編號比對：已存在則更新 Excel 有的欄位（Excel 空白的選填欄位保留原值），已刪除的會恢復；
- * 使用年限、顏色等 Excel 沒有的欄位不會被改動。每筆資產都會加入指定的盤點期別。
+ * 以財產編號比對：29 欄全部以檔案為準（檔案空白就清空），狀態改為「使用中」；
+ * 照片與存放位置是軟體自用資料，會保留。檔案中沒有的本地資產會移除（Soft Delete）。
  */
 @Service
 public class AssetImportService {
 
     static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
-    private static final int MAX_REPORTED_ERRORS = 200;
-    private static final Pattern PERIOD_IN_NAME = Pattern.compile("(20\\d{2})\\s*[Qq]\\s*([1-4])");
-    private static final Pattern DATE = Pattern.compile("^(\\d{2,4})[/.\\-年](\\d{1,2})(?:[/.\\-月](\\d{1,2})日?)?(?:T.*)?$");
+    private static final int MAX_REPORTED = 200;
+    private static final Pattern DATE = Pattern.compile("^(\\d{2,4})[/.\\-年](\\d{1,2})[/.\\-月](\\d{1,2})日?(?:[T ].*)?$");
+    private static final Pattern COMPACT_DATE = Pattern.compile("^((?:19|2\\d)\\d{2})(\\d{2})(\\d{2})$");
 
     /** 已驗證的一列；文字皆已正規化。 */
-    record ImportRow(String sheet, int rowNumber, String assetCode, String itemName, String specification,
-                     LocalDate purchaseDate, String acquisitionType, String location, String custodian,
-                     String unit, int quantity, BigDecimal valueTwd, BigDecimal valueUsd, String remarks) {}
+    record ImportRow(String assetCode, String itemName, String techMission, String acquisitionType, String condition,
+                     String category, String projectName, String unit, String fundingSource, BigDecimal unitPrice,
+                     String specification, String currency, BigDecimal exchangeRate, LocalDate purchaseDate,
+                     String location, String custodian, String plateNumber, BigDecimal usefulLifeYears, int quantity,
+                     LocalDate postingDate, String expenseYear, String procurementNo, LocalDate scrapDate,
+                     String impairmentReason, String handoverPlace, String disposalMethod, Boolean substituteService,
+                     Boolean regionalProject, String remarks) {}
 
     private final AssetRepository assets;
+    private final AssetImageRepository images;
     private final LocationRepository locations;
     private final ManagerRepository managers;
-    private final PeriodService periods;
     private final ImportSessionStore sessions;
 
-    public AssetImportService(AssetRepository assets, LocationRepository locations, ManagerRepository managers,
-                              PeriodService periods, ImportSessionStore sessions) {
+    public AssetImportService(AssetRepository assets, AssetImageRepository images, LocationRepository locations,
+                              ManagerRepository managers, ImportSessionStore sessions) {
         this.assets = assets;
+        this.images = images;
         this.locations = locations;
         this.managers = managers;
-        this.periods = periods;
         this.sessions = sessions;
     }
 
@@ -76,42 +81,28 @@ public class AssetImportService {
     // ==================================================================
 
     @Transactional(readOnly = true)
-    public ImportPreview preview(UUID userId, String fileName, byte[] bytes, Integer year, Integer quarter,
-                                 String techMission) {
+    public ImportPreview preview(UUID userId, String fileName, byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
             throw ApiException.invalidField("file", "File is empty");
         }
         if (bytes.length > MAX_FILE_BYTES) {
             throw ApiException.invalidField("file", "File must be at most 10 MB");
         }
-        int[] period = resolvePeriod(fileName, year, quarter);
-        int y = period[0], q = period[1];
-
         AssetSheetReader.Result read = AssetSheetReader.read(bytes);
         List<ImportError> errors = new ArrayList<>();
         read.fileErrors().forEach(m -> errors.add(new ImportError(null, null, null, m)));
-
-        String mission = TextNormalizer.normalize(techMission);
-        if (mission == null) {
-            mission = AssetSheetReader.missionFromTitle(read.title());
-        }
-        if (mission == null) {
-            errors.add(new ImportError(null, null, null, "無法從標題判斷所屬技術團，請在匯入畫面填寫。"));
-        } else if (mission.length() > 100) {
-            errors.add(new ImportError(null, null, null, "所屬技術團最多 100 個字。"));
-        }
 
         List<ImportRow> rows = new ArrayList<>();
         Map<String, RawRow> seen = new HashMap<>();
         for (RawRow raw : read.rows()) {
             List<String> problems = new ArrayList<>();
             ImportRow row = validate(raw, problems);
-            String code = raw.get(Column.CODE);
-            if (code != null && seen.containsKey(code)) {
-                RawRow first = seen.get(code);
-                problems.add("財產編號重複（與「" + first.sheet() + "」第 " + first.rowNumber() + " 列相同）");
-            } else if (code != null) {
-                seen.put(code, raw);
+            String code = raw.get(OfficialColumn.CODE);
+            if (code != null) {
+                RawRow first = seen.putIfAbsent(code, raw);
+                if (first != null) {
+                    problems.add("財產編號重複（與「" + first.sheet() + "」第 " + first.rowNumber() + " 列相同）");
+                }
             }
             if (problems.isEmpty()) {
                 rows.add(row);
@@ -119,171 +110,174 @@ public class AssetImportService {
                 problems.forEach(p -> errors.add(new ImportError(raw.sheet(), raw.rowNumber(), code, p)));
             }
         }
+        // 只有表頭的檔案不可匯入，否則完整覆蓋會把本地資料全部移除
         if (read.rows().isEmpty() && errors.isEmpty()) {
             errors.add(new ImportError(null, null, null, "檔案中沒有任何資產資料列。"));
         }
 
-        // 與資料庫比對（含已刪除的資產）
-        Map<String, Asset> existing = assets.findByAssetCodeIn(rows.stream().map(ImportRow::assetCode).toList())
-                .stream().collect(Collectors.toMap(Asset::getAssetCode, Function.identity()));
-        int create = 0, update = 0, restore = 0;
-        for (ImportRow r : rows) {
-            Asset a = existing.get(r.assetCode());
-            if (a == null) create++;
-            else if (a.isDeleted()) restore++;
-            else update++;
-        }
+        List<Asset> active = assets.findByDeletedAtIsNull();
+        Set<String> codesInFile = seen.keySet();
+        Set<String> localCodes = active.stream().map(Asset::getAssetCode).collect(Collectors.toSet());
+        int update = (int) rows.stream().filter(r -> localCodes.contains(r.assetCode())).count();
+        List<UUID> removed = active.stream().filter(a -> !codesInFile.contains(a.getAssetCode()))
+                .map(Asset::getId).toList();
+        int removedWithPhotos = removed.isEmpty() ? 0 : (int) images.findByAssetIdInOrderByCreatedAtAsc(removed).stream()
+                .map(i -> i.getAsset().getId()).distinct().count();
+        List<PendingChange> pending = pending(active);
+
         List<String> newLocations = distinct(rows, ImportRow::location).stream()
                 .filter(n -> locations.findByName(n).isEmpty()).toList();
         List<String> newCustodians = distinct(rows, ImportRow::custodian).stream()
                 .filter(n -> managers.findByDisplayName(n).isEmpty()).toList();
 
         UUID token = null;
-        java.time.Instant expiresAt = null;
+        Instant expiresAt = null;
         if (errors.isEmpty()) {
-            ImportSessionStore.Session s = sessions.create(userId, y, q, mission, rows);
+            ImportSessionStore.Session s = sessions.create(userId, rows);
             token = s.token();
             expiresAt = s.expiresAt();
         }
-        return new ImportPreview(token, fileName, y, q, y + "Q" + q, mission,
-                read.rows().size(), create, update, restore, newLocations, newCustodians,
-                errors.size(), errors.stream().limit(MAX_REPORTED_ERRORS).toList(), expiresAt);
+        return new ImportPreview(token, fileName, read.rows().size(), rows.size() - update, update,
+                removed.size(), removedWithPhotos,
+                pending.size(), pending.stream().limit(MAX_REPORTED).toList(), newLocations, newCustodians,
+                errors.size(), errors.stream().limit(MAX_REPORTED).toList(), expiresAt);
     }
 
-    /** year／quarter 未提供時，嘗試從檔名判斷，例如「ICT計畫_2026Q3.xlsx」。 */
-    static int[] resolvePeriod(String fileName, Integer year, Integer quarter) {
-        if ((year == null || quarter == null) && fileName != null) {
-            Matcher m = PERIOD_IN_NAME.matcher(fileName);
-            if (m.find()) {
-                if (year == null) year = Integer.parseInt(m.group(1));
-                if (quarter == null) quarter = Integer.parseInt(m.group(2));
-            }
-        }
-        if (year == null) {
-            throw ApiException.invalidField("year", "Year is required");
-        }
-        if (quarter == null) {
-            throw ApiException.invalidField("quarter", "Quarter is required");
-        }
-        PeriodService.validate(year, quarter);
-        return new int[]{year, quarter};
+    private static List<PendingChange> pending(Collection<Asset> active) {
+        return active.stream().filter(a -> a.getReviewStatus() != ReviewStatus.IN_USE)
+                .map(a -> new PendingChange(a.getOfficialCode(), a.getItemName(), a.getReviewStatus())).toList();
     }
 
     private static ImportRow validate(RawRow raw, List<String> problems) {
-        String code = text(raw, Column.CODE, "財產編號", 64, true, problems);
-        String name = text(raw, Column.NAME, "財產名稱", 200, true, problems);
-        String spec = text(raw, Column.SPEC, "規格及摘要", 2000, false, problems);
-        String acquisition = text(raw, Column.ACQUISITION, "購置類型", 100, false, problems);
-        String location = text(raw, Column.LOCATION, "放置地點", 100, true, problems);
-        String unit = text(raw, Column.UNIT, "單位", 20, false, problems);
-        String remarks = text(raw, Column.REMARKS, "備註", 2000, false, problems);
-
-        String custodian = raw.get(Column.CUSTODIAN) != null ? raw.get(Column.CUSTODIAN) : raw.custodianFromHeader();
-        if (custodian == null) {
-            problems.add("缺少保管人（表頭「財產保管人：」或「保管人」欄）");
-        } else if (custodian.length() > 100) {
-            problems.add("保管人最多 100 個字");
-        }
-
-        LocalDate purchase = purchaseDate(raw, problems);
-
-        int quantity = 1;
-        String qty = raw.get(Column.QTY);
-        if (qty != null) {
-            try {
-                quantity = new BigDecimal(qty.replace(",", "")).intValueExact();
-                if (quantity < 1) {
-                    problems.add("數量需為 1 以上的整數");
-                }
-            } catch (NumberFormatException | ArithmeticException e) {
-                problems.add("數量「" + qty + "」不是整數");
-            }
-        }
-        BigDecimal twd = money(raw.get(Column.TWD), "台幣", problems);
-        BigDecimal usd = money(raw.get(Column.USD), "美金", problems);
-        return new ImportRow(raw.sheet(), raw.rowNumber(), code, name, spec, purchase, acquisition, location,
-                custodian, unit, quantity, twd, usd, remarks);
+        return new ImportRow(
+                text(raw, OfficialColumn.CODE, 64, true, problems),
+                text(raw, OfficialColumn.NAME, 200, true, problems),
+                text(raw, OfficialColumn.MISSION, 100, false, problems),
+                text(raw, OfficialColumn.ACQUISITION, 100, false, problems),
+                text(raw, OfficialColumn.CONDITION, 100, false, problems),
+                text(raw, OfficialColumn.CATEGORY, 100, false, problems),
+                text(raw, OfficialColumn.PROJECT, 200, false, problems),
+                text(raw, OfficialColumn.UNIT, 20, false, problems),
+                text(raw, OfficialColumn.FUNDING, 100, false, problems),
+                number(raw, OfficialColumn.UNIT_PRICE, 2, 14, false, problems),
+                text(raw, OfficialColumn.SPEC, 2000, false, problems),
+                text(raw, OfficialColumn.CURRENCY, 10, false, problems),
+                number(raw, OfficialColumn.EXCHANGE_RATE, 6, 10, true, problems),
+                date(raw, OfficialColumn.PURCHASE_DATE, problems),
+                text(raw, OfficialColumn.LOCATION, 100, false, problems),
+                text(raw, OfficialColumn.CUSTODIAN, 100, false, problems),
+                text(raw, OfficialColumn.PLATE, 50, false, problems),
+                number(raw, OfficialColumn.LIFE, 1, 3, true, problems),
+                quantity(raw, problems),
+                date(raw, OfficialColumn.POSTING_DATE, problems),
+                text(raw, OfficialColumn.EXPENSE_YEAR, 20, false, problems),
+                text(raw, OfficialColumn.PROCUREMENT_NO, 100, false, problems),
+                date(raw, OfficialColumn.SCRAP_DATE, problems),
+                text(raw, OfficialColumn.IMPAIRMENT_REASON, 500, false, problems),
+                text(raw, OfficialColumn.HANDOVER_PLACE, 200, false, problems),
+                text(raw, OfficialColumn.DISPOSAL_METHOD, 200, false, problems),
+                yesNo(raw, OfficialColumn.SUBSTITUTE_SERVICE, problems),
+                yesNo(raw, OfficialColumn.REGIONAL_PROJECT, problems),
+                text(raw, OfficialColumn.REMARKS, 2000, false, problems));
     }
 
-    private static String text(RawRow raw, Column c, String label, int max, boolean required, List<String> problems) {
+    private static String text(RawRow raw, OfficialColumn c, int max, boolean required, List<String> problems) {
         String v = raw.get(c);
         if (v == null) {
-            if (required) problems.add("缺少" + label);
+            if (required) problems.add("缺少" + c.header());
             return null;
         }
         if (v.length() > max) {
-            problems.add(label + "最多 " + max + " 個字");
+            problems.add(c.header() + "最多 " + max + " 個字");
         }
         return v;
     }
 
-    /** 優先使用「購置日期」欄；否則以「年度＋月份」組成該月 1 日（Excel 只有年月）。民國年（3 位數以下）會轉為西元。 */
-    private static LocalDate purchaseDate(RawRow raw, List<String> problems) {
-        String date = raw.get(Column.DATE);
-        Integer y = null, m = null, d = 1;
-        if (date != null) {
-            Matcher mt = DATE.matcher(date);
-            if (!mt.matches()) {
-                problems.add("購置日期「" + date + "」格式不正確，請用 2026/01/25");
-                return null;
-            }
-            y = Integer.parseInt(mt.group(1));
-            m = Integer.parseInt(mt.group(2));
-            d = mt.group(3) == null ? 1 : Integer.parseInt(mt.group(3));
-        } else {
-            y = integer(raw.get(Column.YEAR));
-            m = integer(raw.get(Column.MONTH));
-            if (y == null || m == null) {
-                problems.add("缺少購置年度或月份");
-                return null;
-            }
-        }
-        if (y < 1000) {
-            y += 1911;
-        }
-        if (y < 2000 || y > 2999) {
-            problems.add("購置年度需在 2000–2999 之間");
-            return null;
+    private static int quantity(RawRow raw, List<String> problems) {
+        String v = raw.get(OfficialColumn.QUANTITY);
+        if (v == null) {
+            return 1;
         }
         try {
-            return LocalDate.of(y, m, d);
-        } catch (DateTimeException e) {
-            problems.add("購置年月「" + y + "/" + m + "」不正確");
-            return null;
-        }
-    }
-
-    private static Integer integer(String s) {
-        if (s == null) return null;
-        try {
-            return new BigDecimal(s).intValueExact();
+            int n = new BigDecimal(v.replace(",", "")).intValueExact();
+            if (n >= 1) {
+                return n;
+            }
         } catch (NumberFormatException | ArithmeticException e) {
-            return null;
+            // 於下方統一回報
         }
+        problems.add("數量「" + v + "」需為 1 以上的整數");
+        return 1;
     }
 
-    private static BigDecimal money(String s, String label, List<String> problems) {
+    /** 金額、匯率、年限。positive 為 true 時，0 視為未填。 */
+    private static BigDecimal number(RawRow raw, OfficialColumn c, int scale, int maxIntegerDigits, boolean positive,
+                                     List<String> problems) {
+        String s = raw.get(c);
         if (s == null) return null;
         String cleaned = s.replace(",", "").replace("NT$", "").replace("US$", "").replace("$", "").strip();
+        if (c == OfficialColumn.LIFE && cleaned.endsWith("年")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1).strip();
+        }
         if (cleaned.isEmpty() || cleaned.equals("-")) return null;
         try {
-            BigDecimal v = new BigDecimal(cleaned).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal v = new BigDecimal(cleaned).setScale(scale, RoundingMode.HALF_UP);
             if (v.signum() < 0) {
-                problems.add(label + "不可為負數");
-            } else if (v.precision() - v.scale() > 12) {
-                problems.add(label + "金額過大");
+                problems.add(c.header() + "不可為負數");
+            } else if (v.precision() - v.scale() > maxIntegerDigits) {
+                problems.add(c.header() + "「" + s + "」數字過大");
             }
-            return v;
+            return positive && v.signum() == 0 ? null : v;
         } catch (NumberFormatException e) {
-            problems.add(label + "「" + s + "」不是數字");
+            problems.add(c.header() + "「" + s + "」不是數字");
             return null;
         }
     }
 
-    private static List<String> distinct(List<ImportRow> rows, Function<ImportRow, String> f) {
-        Set<String> out = new LinkedHashSet<>();
-        rows.forEach(r -> out.add(f.apply(r)));
-        return List.copyOf(out);
+    /** 接受 2026-01-25、2026/1/25、2026年1月25日、20260125 與民國年（115/1/25）。 */
+    private static LocalDate date(RawRow raw, OfficialColumn c, List<String> problems) {
+        String v = raw.get(c);
+        if (v == null || v.equals("-")) return null;
+        Matcher m = DATE.matcher(v);
+        if (!m.matches()) {
+            m = COMPACT_DATE.matcher(v);
+        }
+        if (m.matches()) {
+            int year = Integer.parseInt(m.group(1));
+            if (year < 1000) {
+                year += 1911;
+            }
+            if (year >= AssetService.MIN_YEAR && year <= AssetService.MAX_YEAR) {
+                try {
+                    return LocalDate.of(year, Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)));
+                } catch (DateTimeException e) {
+                    // 例如 2 月 30 日，於下方統一回報
+                }
+            }
+        }
+        problems.add(c.header() + "「" + v + "」不正確，請用 2026-01-25");
+        return null;
+    }
+
+    private static Boolean yesNo(RawRow raw, OfficialColumn c, List<String> problems) {
+        String v = raw.get(c);
+        if (v == null) return null;
+        switch (v.toUpperCase(Locale.ROOT)) {
+            case "是", "Y", "YES", "TRUE", "1", "V" -> {
+                return true;
+            }
+            case "否", "N", "NO", "FALSE", "0", "-" -> {
+                return false;
+            }
+            default -> {
+                problems.add(c.header() + "「" + v + "」需為「是」或「否」");
+                return null;
+            }
+        }
+    }
+
+    private static Set<String> distinct(List<ImportRow> rows, Function<ImportRow, String> f) {
+        return rows.stream().map(f).filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     // ==================================================================
@@ -291,58 +285,96 @@ public class AssetImportService {
     // ==================================================================
 
     @Transactional
-    public ImportResult confirm(UUID userId, UUID token) {
-        ImportSessionStore.Session s = sessions.take(token, userId).orElseThrow(() -> new ApiException(
-                HttpStatus.NOT_FOUND, "IMPORT_NOT_FOUND",
-                "The import preview does not exist, has expired, or belongs to another user"));
-        InventoryPeriod period = periods.getOrCreate(s.year(), s.quarter());
+    public ImportResult confirm(UUID userId, UUID token, boolean overwritePending) {
+        if (sessions.peek(token, userId).isEmpty()) {
+            throw notFound();
+        }
+        List<Asset> active = assets.findByDeletedAtIsNull();
+        // 確認當下再檢查一次：預覽之後也可能有人新增或修改資產
+        int pending = pending(active).size();
+        if (pending > 0 && !overwritePending) {
+            throw new ApiException(HttpStatus.CONFLICT, "PENDING_LOCAL_CHANGES",
+                    pending + " local change(s) have not been reviewed and would be overwritten");
+        }
+        List<ImportRow> rows = sessions.take(token, userId).orElseThrow(AssetImportService::notFound).rows();
 
         Map<String, Asset> existing = new HashMap<>();
-        assets.findByAssetCodeIn(s.rows().stream().map(ImportRow::assetCode).toList())
+        assets.findByAssetCodeIn(rows.stream().map(ImportRow::assetCode).toList())
                 .forEach(a -> existing.put(a.getAssetCode(), a));
         Map<String, Location> locationCache = new HashMap<>();
         Map<String, Manager> managerCache = new HashMap<>();
-        Set<String> touched = new HashSet<>();
+        Set<UUID> kept = new LinkedHashSet<>();
 
-        int created = 0, updated = 0, restored = 0;
+        int created = 0, updated = 0;
         List<Asset> toSave = new ArrayList<>();
-        for (ImportRow r : s.rows()) {
-            if (!touched.add(r.assetCode())) {
-                continue;   // 預覽時已排除重複，這裡只是保險
-            }
+        for (ImportRow r : rows) {
             Asset a = existing.get(r.assetCode());
-            boolean isNew = a == null;
-            if (isNew) {
+            if (a == null) {
                 a = new Asset(r.assetCode(), r.itemName(), r.quantity());
                 created++;
             } else if (a.isDeleted()) {
                 a.restore();
-                restored++;
+                created++;
             } else {
                 updated++;
             }
-            a.setItemName(r.itemName());
-            a.setTechMission(s.techMission());
-            a.setPurchaseDate(r.purchaseDate());
-            a.setExpectedExpiryDate(ExpiryCalculator.expectedExpiryDate(r.purchaseDate(), a.getUsefulLifeYears()));
-            a.setLocation(locationCache.computeIfAbsent(r.location(),
-                    n -> locations.findByName(n).orElseGet(() -> locations.save(new Location(n, null)))));
-            a.setManager(managerCache.computeIfAbsent(r.custodian(),
-                    n -> managers.findByDisplayName(n).orElseGet(() -> managers.save(new Manager(n, null)))));
-            a.setQuantity(r.quantity());
-            // Excel 空白的選填欄位：新資產就是空白；既有資產保留原值，避免覆蓋手動補上的資料
-            if (isNew || r.specification() != null) a.setSpecification(r.specification());
-            if (isNew || r.acquisitionType() != null) a.setAcquisitionType(r.acquisitionType());
-            if (isNew || r.unit() != null) a.setUnit(r.unit());
-            if (isNew || r.valueTwd() != null) a.setValueTwd(r.valueTwd());
-            if (isNew || r.valueUsd() != null) a.setValueUsd(r.valueUsd());
-            if (isNew || r.remarks() != null) a.setDescription(r.remarks());
-            a.addPeriod(period);
+            if (a.getId() != null) {
+                kept.add(a.getId());
+            }
+            overwrite(a, r, locationCache, managerCache);
             toSave.add(a);
+        }
+        Instant now = Instant.now();
+        int removed = 0;
+        for (Asset a : active) {
+            if (!kept.contains(a.getId())) {
+                a.softDelete(now);
+                removed++;
+            }
         }
         assets.saveAll(toSave);
         assets.flush();
-        return new ImportResult(period.label(), created, updated, restored);
+        return new ImportResult(created, updated, removed);
+    }
+
+    private void overwrite(Asset a, ImportRow r, Map<String, Location> locationCache, Map<String, Manager> managerCache) {
+        a.setItemName(r.itemName());
+        a.setTechMission(r.techMission());
+        a.setAcquisitionType(r.acquisitionType());
+        a.setCondition(r.condition());
+        a.setCategory(r.category());
+        a.setProjectName(r.projectName());
+        a.setUnit(r.unit());
+        a.setFundingSource(r.fundingSource());
+        a.setUnitPrice(r.unitPrice());
+        a.setSpecification(r.specification());
+        a.setCurrency(r.currency());
+        a.setExchangeRate(r.exchangeRate());
+        a.setPurchaseDate(r.purchaseDate());
+        a.setLocation(r.location() == null ? null : locationCache.computeIfAbsent(r.location(),
+                n -> locations.findByName(n).orElseGet(() -> locations.save(new Location(n, null)))));
+        a.setManager(r.custodian() == null ? null : managerCache.computeIfAbsent(r.custodian(),
+                n -> managers.findByDisplayName(n).orElseGet(() -> managers.save(new Manager(n, null)))));
+        a.setPlateNumber(r.plateNumber());
+        a.setUsefulLifeYears(r.usefulLifeYears());
+        a.setExpectedExpiryDate(ExpiryCalculator.expectedExpiryDate(r.purchaseDate(), r.usefulLifeYears()));
+        a.setQuantity(r.quantity());
+        a.setPostingDate(r.postingDate());
+        a.setExpenseYear(r.expenseYear());
+        a.setProcurementNo(r.procurementNo());
+        a.setScrapDate(r.scrapDate());
+        a.setImpairmentReason(r.impairmentReason());
+        a.setHandoverPlace(r.handoverPlace());
+        a.setDisposalMethod(r.disposalMethod());
+        a.setSubstituteService(r.substituteService());
+        a.setRegionalProject(r.regionalProject());
+        a.setDescription(r.remarks());
+        a.resetReviewStatus(ReviewStatus.IN_USE);
+    }
+
+    private static ApiException notFound() {
+        return new ApiException(HttpStatus.NOT_FOUND, "IMPORT_NOT_FOUND",
+                "The import preview does not exist, has expired, or belongs to another user");
     }
 
     public void discard(UUID userId, UUID token) {

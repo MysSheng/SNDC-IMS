@@ -20,8 +20,7 @@ class ImportSessionStore {
 
     static final Duration TTL = Duration.ofMinutes(10);
 
-    record Session(UUID token, UUID ownerId, int year, int quarter, String techMission,
-                   List<AssetImportService.ImportRow> rows, Instant expiresAt) {}
+    record Session(UUID token, UUID ownerId, List<AssetImportService.ImportRow> rows, Instant expiresAt) {}
 
     private final Map<UUID, Session> sessions = new ConcurrentHashMap<>();
     private final Clock clock;
@@ -30,12 +29,19 @@ class ImportSessionStore {
         this.clock = clock;
     }
 
-    Session create(UUID ownerId, int year, int quarter, String techMission, List<AssetImportService.ImportRow> rows) {
+    Session create(UUID ownerId, List<AssetImportService.ImportRow> rows) {
         Instant now = clock.instant();
         sessions.values().removeIf(s -> !now.isBefore(s.expiresAt()) || s.ownerId().equals(ownerId));
-        Session s = new Session(UUID.randomUUID(), ownerId, year, quarter, techMission, List.copyOf(rows), now.plus(TTL));
+        Session s = new Session(UUID.randomUUID(), ownerId, List.copyOf(rows), now.plus(TTL));
         sessions.put(s.token(), s);
         return s;
+    }
+
+    /** 查看但不移除：先檢查是否可以寫入，再以 take 取用。 */
+    Optional<Session> peek(UUID token, UUID ownerId) {
+        Session s = sessions.get(token);
+        return s != null && s.ownerId().equals(ownerId) && clock.instant().isBefore(s.expiresAt())
+                ? Optional.of(s) : Optional.empty();
     }
 
     /** 只有建立者本人、且尚未過期時才取得；取得後即移除（同一份預覽只能確認一次）。 */

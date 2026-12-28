@@ -26,7 +26,7 @@ data class ChatMessage(
 )
 
 data class AgentChatUiState(
-    val messages: List<ChatMessage> = listOf(ChatMessage(0, false, AgentChatViewModel.greeting())),
+    val messages: List<ChatMessage> = emptyList(),
     val input: String = "",
     val sending: Boolean = false,
     /** 非 null 時顯示確認視窗（修改／刪除）。 */
@@ -36,9 +36,9 @@ data class AgentChatUiState(
     val dataVersion: Int = 0,
 )
 
-class AgentChatViewModel(private val repo: AgentRepository) : ViewModel() {
+class AgentChatViewModel(private val repo: AgentRepository, private val isAdmin: Boolean) : ViewModel() {
 
-    private val _state = MutableStateFlow(AgentChatUiState())
+    private val _state = MutableStateFlow(initial())
     val state: StateFlow<AgentChatUiState> = _state.asStateFlow()
 
     /** 送給後端的對話紀錄（不含開場白與錯誤訊息）。 */
@@ -104,7 +104,7 @@ class AgentChatViewModel(private val repo: AgentRepository) : ViewModel() {
 
     fun reset() {
         history.clear()
-        _state.update { AgentChatUiState(dataVersion = it.dataVersion) }
+        _state.update { initial().copy(dataVersion = it.dataVersion) }
     }
 
     private fun rememberTurn(user: String, assistant: String) {
@@ -123,23 +123,23 @@ class AgentChatViewModel(private val repo: AgentRepository) : ViewModel() {
         })
     }
 
-    companion object {
-        fun greeting() = tr(
-            "我可以怎麼協助你？\n你可以用一般的說法告訴我想找什麼、想統計什麼，或要修改、刪除哪些資產。",
-            "How can I help?\nTell me in plain words what to find or count, or which assets to edit or delete.",
-        )
+    private fun initial() = AgentChatUiState(messages = listOf(ChatMessage(0, false, greeting())))
 
-        /** 範例問題（點選即送出）；英文介面時顯示英文範例，後端可理解中英文。 */
-        val EXAMPLES: List<String> get() = if (I18n.language == AppLanguage.EN) listOf(
-            "Assets kept by 李大維 that are about to expire",
-            "How many air conditioners do we have?",
-            "Which items are duplicated?",
-            "Rename asset 60109-0003 to faucet",
-        ) else listOf(
-            "找李大維管理且快要過期的資產",
-            "我們有多少台冷氣？",
-            "有哪些物品有重複？",
-            "編號 60109-0003 的名稱改成水龍頭",
-        )
+    private fun greeting() = if (isAdmin) tr(
+        "我可以怎麼協助你？\n你可以用一般的說法告訴我想找什麼、想統計什麼，或要修改哪些資產。",
+        "How can I help?\nTell me in plain words what to find or count, or which assets to edit.",
+    ) else tr(
+        "我可以怎麼協助你？\n你可以用一般的說法告訴我想找什麼、想統計什麼。",
+        "How can I help?\nTell me in plain words what to find or count.",
+    )
+
+    /** 範例問題（點選即送出）；英文介面時顯示英文範例，後端可理解中英文。 */
+    val examples: List<String> get() {
+        val en = I18n.language == AppLanguage.EN
+        val everyone = if (en) listOf("How many air conditioners do we have?", "Which items are duplicated?")
+            else listOf("我們有多少台冷氣？", "有哪些物品有重複？")
+        if (!isAdmin) return everyone + if (en) "Assets that are about to expire" else "找快要過期的資產"
+        return if (en) listOf("Assets kept by 李大維 that are about to expire") + everyone + "Rename asset 60109-0003 to faucet"
+            else listOf("找李大維管理且快要過期的資產") + everyone + "編號 60109-0003 的名稱改成水龍頭"
     }
 }

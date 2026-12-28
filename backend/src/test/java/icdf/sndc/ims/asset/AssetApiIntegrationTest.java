@@ -39,7 +39,7 @@ class AssetApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void createReadUpdateSoftDelete() throws Exception {
-        Map<String, Object> body = asset("A001", "  水壺 ", 3, "藍色", office1);
+        Map<String, Object> body = asset("A001", "  水壺 ", 3, office1);
         body.put("usefulLifeYears", 2.5);
 
         String id = read(postJson("/api/v1/assets", body)
@@ -58,11 +58,9 @@ class AssetApiIntegrationTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.assetCode").value("A001"));
 
         body.put("quantity", 4);
-        body.put("color", "綠色");
         perform(put("/api/v1/assets/" + id).contentType(MediaType.APPLICATION_JSON).content(toJson(body)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.quantity").value(4))
-                .andExpect(jsonPath("$.color").value("綠色"));
+                .andExpect(jsonPath("$.quantity").value(4));
 
         perform(delete("/api/v1/assets/" + id)).andExpect(status().isNoContent());
 
@@ -79,20 +77,21 @@ class AssetApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void optionalFieldsMayBeOmittedAndQuantityDefaultsToOne() throws Exception {
-        Map<String, Object> body = asset("A010", "印表機", null, null, office1);
+        Map<String, Object> body = asset("A010", "印表機", null, office1);
         body.remove("quantity");
-        body.remove("color");
         postJson("/api/v1/assets", body)
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.quantity").value(1))
-                .andExpect(jsonPath("$.color").doesNotExist())
                 .andExpect(jsonPath("$.description").doesNotExist());
     }
 
     @Test
     void requiredFieldsAreEnforced() throws Exception {
-        for (String field : new String[]{"assetCode", "itemName", "techMission", "purchaseDate", "locationId", "managerId"}) {
-            Map<String, Object> body = asset("A020", "印表機", 1, null, office1);
+        for (String field : new String[]{"assetCode", "itemName", "techMission", "acquisitionType", "condition",
+                "category", "projectName", "unit", "fundingSource", "unitPrice", "specification", "currency",
+                "exchangeRate", "purchaseDate", "locationId", "managerId", "postingDate", "substituteService",
+                "regionalProject"}) {
+            Map<String, Object> body = asset("A020", "印表機", 1, office1);
             body.remove(field);
             postJson("/api/v1/assets", body)
                     .andExpect(status().isBadRequest())
@@ -101,9 +100,9 @@ class AssetApiIntegrationTest extends ApiTestSupport {
     }
 
     @Test
-    void purchaseYearMustStartWithTwo() throws Exception {
-        Map<String, Object> body = asset("A021", "印表機", 1, null, office1);
-        body.put("purchaseDate", "1999-12-31");
+    void purchaseYearMustBeReasonable() throws Exception {
+        Map<String, Object> body = asset("A021", "印表機", 1, office1);
+        body.put("purchaseDate", "0205-12-31");
         postJson("/api/v1/assets", body)
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.details[0].field").value("purchaseDate"));
@@ -111,17 +110,17 @@ class AssetApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void removedFieldsAreNotReturned() throws Exception {
-        Map<String, Object> body = asset("A022", "印表機", 1, null, office1);
+        Map<String, Object> body = asset("A022", "印表機", 1, office1);
         String json = postJson("/api/v1/assets", body)
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
-        assertThat(json).doesNotContain("brand").doesNotContain("category")
-                .doesNotContain("\"model\"").doesNotContain("deletedAt");
+        assertThat(json).doesNotContain("brand").doesNotContain("color")
+                .doesNotContain("valueTwd").doesNotContain("periods").doesNotContain("deletedAt");
     }
 
     @Test
     void usefulLifeIsOptionalAndThenThereIsNoExpiry() throws Exception {
-        Map<String, Object> body = asset("A023", "冷氣機", 1, null, office1);
+        Map<String, Object> body = asset("A023", "冷氣機", 1, office1);
         body.remove("usefulLifeYears");
         postJson("/api/v1/assets", body)
                 .andExpect(status().isCreated())
@@ -132,73 +131,89 @@ class AssetApiIntegrationTest extends ApiTestSupport {
     }
 
     @Test
-    void excelFieldsAreStoredAndSearchable() throws Exception {
-        Map<String, Object> body = asset("301200304-0001", "冷氣機", 1, null, office1);
+    void officialFieldsAreStoredAndSearchable() throws Exception {
+        Map<String, Object> body = asset("301200304-0001", "冷氣機", 1, office1);
         body.put("specification", "SAMSUNG AR18KCF 1.5噸分離式冷氣機");
-        body.put("acquisitionType", "當地採購");
-        body.put("unit", "套");
-        body.put("valueUsd", 650);
-        body.put("valueTwd", 19500);
+        body.put("plateNumber", "SL-1234");
+        body.put("expenseYear", "113");
+        body.put("disposalMethod", "變賣");
         postJson("/api/v1/assets", body)
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.specification").value("SAMSUNG AR18KCF 1.5噸分離式冷氣機"))
                 .andExpect(jsonPath("$.acquisitionType").value("當地採購"))
-                .andExpect(jsonPath("$.unit").value("套"))
-                .andExpect(jsonPath("$.valueUsd").value(650))
-                .andExpect(jsonPath("$.periods.length()").value(0));
+                .andExpect(jsonPath("$.condition").value("正常"))
+                .andExpect(jsonPath("$.unitPrice").value(650.5))
+                .andExpect(jsonPath("$.exchangeRate").value(31.25))
+                .andExpect(jsonPath("$.postingDate").value("2024-02-01"))
+                .andExpect(jsonPath("$.plateNumber").value("SL-1234"))
+                .andExpect(jsonPath("$.expenseYear").value("113"))
+                .andExpect(jsonPath("$.disposalMethod").value("變賣"))
+                .andExpect(jsonPath("$.substituteService").value(false))
+                .andExpect(jsonPath("$.regionalProject").value(true));
         // 關鍵字也會比對規格
         perform(get("/api/v1/assets").param("keyword", "SAMSUNG")).andExpect(jsonPath("$.totalItems").value(1));
         body.put("assetCode", "A024");
-        body.put("valueUsd", -1);
-        postJson("/api/v1/assets", body)
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.details[0].field").value("valueUsd"));
+        for (Map.Entry<String, Object> bad : Map.<String, Object>of("unitPrice", -1, "exchangeRate", 0,
+                "acquisitionType", "網購", "currency", "EUR").entrySet()) {
+            Map<String, Object> b = new LinkedHashMap<>(body);
+            b.put(bad.getKey(), bad.getValue());
+            postJson("/api/v1/assets", b)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.details[0].field").value(bad.getKey()));
+        }
     }
 
     @Test
-    void periodsFilterTheListByYearThenQuarter() throws Exception {
-        Map<String, Object> q3 = asset("P001", "冷氣機", 1, null, office1);
-        q3.put("periodYear", 2026);
-        q3.put("periodQuarter", 3);
-        String id = read(postJson("/api/v1/assets", q3)
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.periods[0].year").value(2026))
-                .andExpect(jsonPath("$.periods[0].quarter").value(3)), "$.id");
-        Map<String, Object> q1 = asset("P002", "印表機", 1, null, office1);
-        q1.put("periodYear", 2025);
-        q1.put("periodQuarter", 1);
-        postJson("/api/v1/assets", q1).andExpect(status().isCreated());
-        postJson("/api/v1/assets", asset("P003", "水壺", 1, null, office1)).andExpect(status().isCreated());
-
-        // 同一筆加入第二個期別（PUT 帶期別只會新增，不會移除）
-        q3.put("periodYear", 2026);
-        q3.put("periodQuarter", 4);
-        perform(put("/api/v1/assets/" + id).contentType(MediaType.APPLICATION_JSON).content(toJson(q3)))
+    void guestSeesNoPriceOrCustodian() throws Exception {
+        String id = read(postJson("/api/v1/assets", asset("A030", "印表機", 1, office1)), "$.id");
+        String guest = guestToken();
+        mvc.perform(bearer(get("/api/v1/assets/" + id), guest))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.periods.length()").value(2));
+                .andExpect(jsonPath("$.itemName").value("印表機"))
+                .andExpect(jsonPath("$.unitPrice").doesNotExist())
+                .andExpect(jsonPath("$.manager").doesNotExist());
+        String list = mvc.perform(bearer(get("/api/v1/assets"), guest))
+                .andExpect(jsonPath("$.totalItems").value(1)).andReturn().getResponse().getContentAsString();
+        assertThat(list).doesNotContain("李大豪").doesNotContain("650");
+        // 不能用保管人 ID 篩選來反推
+        mvc.perform(bearer(get("/api/v1/assets").param("managerId", custodian), guest)).andExpect(status().isForbidden());
+    }
 
-        perform(get("/api/v1/assets")).andExpect(jsonPath("$.totalItems").value(3));
-        // 2026 年有 Q3、Q4 兩季，但同一筆資產只列一次
-        perform(get("/api/v1/assets").param("year", "2026")).andExpect(jsonPath("$.totalItems").value(1));
-        perform(get("/api/v1/assets").param("year", "2026").param("quarter", "3"))
-                .andExpect(jsonPath("$.items[0].assetCode").value("P001"));
-        perform(get("/api/v1/assets").param("year", "2026").param("quarter", "1"))
-                .andExpect(jsonPath("$.totalItems").value(0));
-        perform(get("/api/v1/assets").param("year", "2025")).andExpect(jsonPath("$.totalItems").value(1));
-        perform(get("/api/v1/assets").param("quarter", "3"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.details[0].field").value("year"));
+    @Test
+    void reviewStatusFollowsEdits() throws Exception {
+        Map<String, Object> body = asset("R001", "印表機", 1, office1);
+        String id = read(postJson("/api/v1/assets", body).andExpect(jsonPath("$.reviewStatus").value("NEW")), "$.id");
+        body.put("itemName", "事務機");
+        putJson(id, body).andExpect(jsonPath("$.reviewStatus").value("NEW"));
 
-        perform(get("/api/v1/periods"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(3))
-                .andExpect(jsonPath("$[0].label").value("2026Q4"))
-                .andExpect(jsonPath("$[0].assetCount").value(1))
-                .andExpect(jsonPath("$[2].label").value("2025Q1"));
+        setReviewStatus("IN_USE");
+        // 沒有真的變更就儲存：維持使用中（650.5 與 650.50 視為相同）
+        putJson(id, body).andExpect(status().isOk()).andExpect(jsonPath("$.reviewStatus").value("IN_USE"));
+        body.put("condition", "待修");
+        putJson(id, body).andExpect(jsonPath("$.reviewStatus").value("MODIFIED"));
+        perform(get("/api/v1/assets").param("reviewStatus", "MODIFIED")).andExpect(jsonPath("$.totalItems").value(1));
 
-        Map<String, Object> half = asset("P004", "水壺", 1, null, office1);
-        half.put("periodYear", 2026);
-        postJson("/api/v1/assets", half).andExpect(status().isBadRequest());
+        body.put("category", " ");
+        putJson(id, body).andExpect(status().isBadRequest()).andExpect(jsonPath("$.details[0].field").value("category"));
+
+        setReviewStatus("DISPOSED");
+        body.put("category", "其他");
+        putJson(id, body).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ASSET_DISPOSED"));
+    }
+
+    @Test
+    void onlyNewAssetsCanBeDeleted() throws Exception {
+        String id = read(postJson("/api/v1/assets", asset("D001", "印表機", 1, office1)), "$.id");
+        for (String status : new String[]{"IN_USE", "MODIFIED", "DISPOSED"}) {
+            setReviewStatus(status);
+            perform(delete("/api/v1/assets/" + id))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("DELETE_NOT_ALLOWED"));
+        }
+        setReviewStatus("NEW");
+        perform(delete("/api/v1/assets/" + id)).andExpect(status().isNoContent());
+        // 刪除後可以用同一個編號重新建立
+        postJson("/api/v1/assets", asset("D001", "印表機", 1, office1)).andExpect(status().isCreated());
     }
 
     @Test
@@ -210,32 +225,32 @@ class AssetApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void rejectsDuplicateAssetCode() throws Exception {
-        postJson("/api/v1/assets", asset("A001", "水壺", 1, null, office1)).andExpect(status().isCreated());
-        postJson("/api/v1/assets", asset("A001", "印表機", 1, null, office1))
+        postJson("/api/v1/assets", asset("A001", "水壺", 1, office1)).andExpect(status().isCreated());
+        postJson("/api/v1/assets", asset("A001", "印表機", 1, office1))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("ASSET_CODE_DUPLICATE"));
     }
 
     @Test
     void rejectsZeroOrNegativeQuantity() throws Exception {
-        postJson("/api/v1/assets", asset("A002", "水壺", 0, null, office1))
+        postJson("/api/v1/assets", asset("A002", "水壺", 0, office1))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
                 .andExpect(jsonPath("$.details[0].field").value("quantity"));
-        postJson("/api/v1/assets", asset("A003", "水壺", -2, null, office1))
+        postJson("/api/v1/assets", asset("A003", "水壺", -2, office1))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
     void rejectsUnknownLocation() throws Exception {
-        postJson("/api/v1/assets", asset("A004", "水壺", 1, null, "00000000-0000-0000-0000-000000000000"))
+        postJson("/api/v1/assets", asset("A004", "水壺", 1, "00000000-0000-0000-0000-000000000000"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.details[0].field").value("locationId"));
     }
 
     @Test
     void rejectsInvalidDate() throws Exception {
-        Map<String, Object> body = asset("A005", "水壺", 1, null, office1);
+        Map<String, Object> body = asset("A005", "水壺", 1, office1);
         body.put("purchaseDate", "2024-13-40");
         postJson("/api/v1/assets", body)
                 .andExpect(status().isBadRequest())
@@ -245,11 +260,11 @@ class AssetApiIntegrationTest extends ApiTestSupport {
     @Test
     void searchFiltersAndPaging() throws Exception {
         // 規格書第 13.3 節測試資料
-        postJson("/api/v1/assets", asset("A001", "水壺", 3, "藍色", office1)).andExpect(status().isCreated());
-        postJson("/api/v1/assets", asset("A002", "水壺", 2, "紅色", office2)).andExpect(status().isCreated());
-        postJson("/api/v1/assets", asset("A003", "印表機", 1, "黑色", office1)).andExpect(status().isCreated());
+        postJson("/api/v1/assets", asset("A001", "水壺", 3, office1)).andExpect(status().isCreated());
+        postJson("/api/v1/assets", asset("A002", "水壺", 2, office2)).andExpect(status().isCreated());
+        postJson("/api/v1/assets", asset("A003", "印表機", 1, office1)).andExpect(status().isCreated());
 
-        perform(get("/api/v1/assets").param("itemName", "水壺").param("color", "藍色"))
+        perform(get("/api/v1/assets").param("itemName", "水壺").param("locationId", office1))
                 .andExpect(jsonPath("$.totalItems").value(1))
                 .andExpect(jsonPath("$.items[0].assetCode").value("A001"));
 
@@ -274,7 +289,7 @@ class AssetApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void blankTechMissionIsRejected() throws Exception {
-        Map<String, Object> body = asset("A023", "印表機", 1, null, office1);
+        Map<String, Object> body = asset("A023", "印表機", 1, office1);
         body.put("techMission", "   ");
         postJson("/api/v1/assets", body)
                 .andExpect(status().isBadRequest())
@@ -286,11 +301,11 @@ class AssetApiIntegrationTest extends ApiTestSupport {
         LocalDate today = LocalDate.now(ZoneOffset.UTC);   // 測試設定 APP_TIMEZONE=UTC
         String other = read(postJson("/api/v1/managers", Map.of("displayName", "王小明")).andExpect(status().isCreated()), "$.id");
 
-        Map<String, Object> expired = asset("E001", "舊電腦", 1, null, office1);
+        Map<String, Object> expired = asset("E001", "舊電腦", 1, office1);
         expired.put("purchaseDate", today.minusYears(6).toString());          // 5 年 → 一年前已到期
-        Map<String, Object> soon = asset("E002", "投影機", 1, null, office1);
+        Map<String, Object> soon = asset("E002", "投影機", 1, office1);
         soon.put("purchaseDate", today.minusYears(5).plusDays(30).toString()); // 30 天後到期
-        Map<String, Object> valid = asset("E003", "新電腦", 1, null, office2);
+        Map<String, Object> valid = asset("E003", "新電腦", 1, office2);
         valid.put("purchaseDate", today.minusYears(1).toString());
         valid.put("managerId", other);
         postJson("/api/v1/assets", expired).andExpect(status().isCreated()).andExpect(jsonPath("$.expiryStatus").value("EXPIRED"));
@@ -321,7 +336,7 @@ class AssetApiIntegrationTest extends ApiTestSupport {
     @Test
     void editingDatesRecomputesExpiry() throws Exception {
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        Map<String, Object> body = asset("E010", "冰箱", 1, null, office1);
+        Map<String, Object> body = asset("E010", "冰箱", 1, office1);
         body.put("purchaseDate", today.minusYears(1).toString());
         String id = read(postJson("/api/v1/assets", body).andExpect(status().isCreated()), "$.id");
         perform(get("/api/v1/assets").param("expiryStatus", "EXPIRED")).andExpect(jsonPath("$.totalItems").value(0));
@@ -341,19 +356,14 @@ class AssetApiIntegrationTest extends ApiTestSupport {
 
     // ------------------------------------------------------------------
 
-    /** 含所有必填欄位的資產；所屬技術團、購置日期 2024-01-15、使用年限 5 年、保管人李大豪。 */
-    private Map<String, Object> asset(String code, String name, Integer qty, String color, String locationId) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("assetCode", code);
-        m.put("itemName", name);
-        m.put("techMission", "駐索馬利蘭技術團");
-        m.put("purchaseDate", "2024-01-15");
-        m.put("usefulLifeYears", 5);
-        m.put("managerId", custodian);
-        m.put("locationId", locationId);
+    private Map<String, Object> asset(String code, String name, Integer qty, String locationId) {
+        Map<String, Object> m = assetBody(code, name, custodian, locationId);
         m.put("quantity", qty);
-        m.put("color", color);
         return m;
+    }
+
+    private ResultActions putJson(String id, Map<?, ?> body) throws Exception {
+        return perform(put("/api/v1/assets/" + id).contentType(MediaType.APPLICATION_JSON).content(toJson(body)));
     }
 
     private ResultActions perform(MockHttpServletRequestBuilder req) throws Exception {

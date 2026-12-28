@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -27,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import icdf.sndc.ims.data.remote.AssetDto
+import icdf.sndc.ims.data.remote.ReviewStatus
 import icdf.sndc.ims.ui.common.tr
 import icdf.sndc.ims.ui.navigation.NavLocation
 import icdf.sndc.ims.ui.navigation.label
@@ -36,7 +39,8 @@ fun AssetDetailScreen(
     viewModel: AssetDetailViewModel,
     onBack: () -> Unit,
     onEdit: () -> Unit,
-    onDeleted: () -> Unit,
+    /** 資產已刪除或已撤回報銷，返回清單。 */
+    onClosed: () -> Unit,
     /** 室內導引到資產的存放辦公室（site|floor|room）。 */
     onGuide: (siteCode: String, floor: String, roomCode: String, roomName: String) -> Unit,
 ) {
@@ -44,7 +48,7 @@ fun AssetDetailScreen(
 
     // 每次進入（包含修改後返回）都重新讀取
     LaunchedEffect(Unit) { viewModel.load() }
-    LaunchedEffect(state.deleted) { if (state.deleted) onDeleted() }
+    LaunchedEffect(state.closed) { if (state.closed) onClosed() }
 
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -62,30 +66,27 @@ fun AssetDetailScreen(
                 Text(asset.itemName, style = MaterialTheme.typography.headlineSmall)
                 if (state.error != null) Text(state.error!!, color = MaterialTheme.colorScheme.error)
                 HorizontalDivider()
-                InfoRow(tr("編號", "Asset code"), asset.assetCode)
-                InfoRow(tr("名稱", "Name"), asset.itemName)
-                InfoRow(tr("所屬技術團", "Mission"), asset.techMission)
-                InfoRow(tr("購置日期", "Purchased"), AssetFormat.isoToDisplay(asset.purchaseDate))
-                InfoRow(tr("存放位置", "Location"), asset.location?.name)
-                // 存放辦公室：尚未存放時不顯示
-                asset.office?.let { InfoRow(tr("存放辦公室", "Office"), it.label()) }
-                InfoRow(tr("使用年限", "Useful life"), AssetFormat.years(asset.usefulLifeYears).let { if (it.isEmpty()) null else tr("$it 年", "$it years") })
-                InfoRow(tr("預計到期日", "Expires"), AssetFormat.isoToDisplay(asset.expectedExpiryDate).ifEmpty { null }?.let {
-                    when (asset.expiryStatus) {
+                InfoRow(tr("審核狀態", "Review status"), AssetFormat.reviewLabel(asset.reviewStatus) +
+                    if (asset.split) tr("（部分數量）", " (partial quantity)") else "")
+                Field.ALL.forEach { spec ->
+                    // 免登入檢視看不到單價與保管人（後端也不會回傳）
+                    if (!viewModel.isAdmin && (spec.key == Field.UNIT_PRICE || spec.key == Field.CUSTODIAN)) return@forEach
+                    val value = Field.valueOf(asset, spec.key)
+                    InfoRow(spec.label, if (spec.kind == FieldKind.YES_NO) Field.yesNo(value) else value)
+                }
+                asset.expectedExpiryDate?.let {
+                    InfoRow(tr("預計到期日", "Expires"), when (asset.expiryStatus) {
                         "EXPIRED" -> tr("$it（已過使用年限）", "$it (past useful life)")
                         "EXPIRING_SOON" -> tr("$it（90 天內到期）", "$it (within 90 days)")
                         else -> it
-                    }
-                })
-                InfoRow(tr("保管人", "Custodian"), asset.manager?.name)
-                InfoRow(tr("數量", "Quantity"), asset.quantity.toString() + (asset.unit?.let { " $it" } ?: ""))
-                InfoRow(tr("規格及摘要", "Specification"), asset.specification)
-                InfoRow(tr("購置類型", "Acquisition"), asset.acquisitionType)
-                InfoRow(tr("價值（美金）", "Value (USD)"), AssetFormat.money(asset.valueUsd).ifEmpty { null })
-                InfoRow(tr("價值（台幣）", "Value (TWD)"), AssetFormat.money(asset.valueTwd).ifEmpty { null })
-                InfoRow(tr("盤點期別", "Periods"), asset.periods.joinToString("、") { it.label }.ifEmpty { null })
-                InfoRow(tr("顏色", "Color"), asset.color)
-                InfoRow(tr("備註", "Remarks"), asset.description)
+                    })
+                }
+                InfoRow(tr("存放位置", "Stored in"), asset.office?.label() ?: tr("尚未存放", "Not stored yet"))
+                HorizontalDivider()
+                PhotoSection(
+                    photos = state.photos, canEdit = viewModel.isAdmin, busy = state.photoBusy,
+                    onAdd = { viewModel.addPhotos(it) }, onRemove = { viewModel.removePhoto(it) },
+                )
                 HorizontalDivider()
                 // 室內導引：從 1F 大門導引到資產的存放辦公室
                 var guideMessage by remember(asset.id) { mutableStateOf<String?>(null) }
@@ -103,12 +104,11 @@ fun AssetDetailScreen(
                     Text(tr("導引", "Guide me"))
                 }
                 guideMessage?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = onEdit) { Text(tr("修改", "Edit")) }
-                    OutlinedButton(
-                        onClick = viewModel::askDelete,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) { Text(tr("刪除", "Delete")) }
+                if (viewModel.isAdmin) {
+                    AdminActions(asset, onEdit, viewModel::askDelete, viewModel::askWithdraw)
+                }
+                if (state.confirmWithdraw) {
+                    WithdrawDialog(asset, state.withdrawing, onConfirm = viewModel::withdraw, onDismiss = viewModel::dismissWithdraw)
                 }
                 if (state.confirmDelete) {
                     DeleteConfirmDialog(asset, state.deleting, onConfirm = viewModel::delete, onDismiss = viewModel::dismissDelete)
@@ -118,11 +118,51 @@ fun AssetDetailScreen(
     }
 }
 
+/** 依審核狀態顯示可以做的事：「新增」才能直接刪除，其他要走報銷；已報銷的只能撤回。 */
+@Composable
+private fun AdminActions(asset: AssetDto, onEdit: () -> Unit, onDelete: () -> Unit, onWithdraw: () -> Unit) {
+    if (asset.reviewStatus == ReviewStatus.DISPOSED) {
+        OutlinedButton(onClick = onWithdraw) { Text(tr("撤回報銷", "Withdraw write-off")) }
+        return
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Button(onClick = onEdit) { Text(tr("修改", "Edit")) }
+        if (asset.reviewStatus == ReviewStatus.NEW) {
+            OutlinedButton(
+                onClick = onDelete,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text(tr("刪除", "Delete")) }
+        }
+    }
+    if (asset.reviewStatus != ReviewStatus.NEW) {
+        Text(
+            tr("要移除這筆資產，請在清單勾選後選「報銷」。", "To remove this asset, select it in the list and choose Write off."),
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+private fun WithdrawDialog(asset: AssetDto, busy: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(tr("撤回報銷？", "Withdraw the write-off?")) },
+        text = {
+            Text(
+                if (asset.split) tr("這 ${asset.quantity} 個會併回原本的「${asset.itemName}」（編號 ${asset.assetCode}）。", "These ${asset.quantity} item(s) go back into \"${asset.itemName}\" (code ${asset.assetCode}).")
+                else tr("「${asset.itemName}」會恢復成報銷前的狀態。", "\"${asset.itemName}\" returns to its status before the write-off."),
+            )
+        },
+        confirmButton = { TextButton(onClick = onConfirm, enabled = !busy) { Text(if (busy) tr("處理中…", "Working…") else tr("撤回報銷", "Withdraw")) } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(tr("取消", "Cancel")) } },
+    )
+}
+
 @Composable
 private fun InfoRow(label: String, value: String?) {
     Row(Modifier.fillMaxWidth()) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(96.dp))
+            modifier = Modifier.width(120.dp))
         Text(value?.takeIf { it.isNotBlank() } ?: "—", style = MaterialTheme.typography.bodyLarge)
     }
 }

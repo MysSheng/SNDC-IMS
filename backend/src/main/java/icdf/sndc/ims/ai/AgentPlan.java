@@ -10,19 +10,19 @@ record AgentPlan(String intent, Filters filters, Changes changes, String clarifi
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     record Filters(
-            String keyword, String assetCode, String itemName, String techMission, String color,
+            String keyword, String assetCode, String itemName, String techMission,
             String locationName, String custodianName, String expiryStatus,
             String purchasedFrom, String purchasedTo, String expiresFrom, String expiresTo,
-            Integer minQuantity, Integer year, Integer quarter, java.util.List<String> itemNames) {}
+            Integer minQuantity, java.util.List<String> itemNames, String reviewStatus) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     record Changes(
-            String assetCode, String itemName, String techMission, String color, String description,
+            String assetCode, String itemName, String techMission, String description,
             String locationName, String custodianName, String purchaseDate,
             BigDecimal usefulLifeYears, Integer quantity, String specification, String unit) {
 
         boolean isEmpty() {
-            return assetCode == null && itemName == null && techMission == null && color == null
+            return assetCode == null && itemName == null && techMission == null
                     && description == null && locationName == null && custodianName == null
                     && purchaseDate == null && usefulLifeYears == null && quantity == null
                     && specification == null && unit == null;

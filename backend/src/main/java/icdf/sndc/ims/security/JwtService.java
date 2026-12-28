@@ -7,6 +7,7 @@ import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import icdf.sndc.ims.config.AuthProperties;
+import icdf.sndc.ims.user.Role;
 import icdf.sndc.ims.user.User;
 import org.springframework.stereotype.Service;
 
@@ -20,6 +21,7 @@ public class JwtService {
 
     public static final String ISSUER = "sndc-ims";
     public static final String CLAIM_USERNAME = "username";
+    public static final String CLAIM_ROLE = "role";
 
     private final AuthProperties props;
 
@@ -28,12 +30,17 @@ public class JwtService {
     }
 
     public IssuedToken issue(User user) {
+        return issue(user.getId(), user.getUsername(), user.getRole());
+    }
+
+    public IssuedToken issue(UUID subject, String username, Role role) {
         Instant now = Instant.now();
         Instant expiresAt = now.plus(props.jwtExpiration());
         JWTClaimsSet claims = new JWTClaimsSet.Builder()
                 .issuer(ISSUER)
-                .subject(user.getId().toString())
-                .claim(CLAIM_USERNAME, user.getUsername())
+                .subject(subject.toString())
+                .claim(CLAIM_USERNAME, username)
+                .claim(CLAIM_ROLE, role.name())
                 .issueTime(Date.from(now))
                 .expirationTime(Date.from(expiresAt))
                 .jwtID(UUID.randomUUID().toString())

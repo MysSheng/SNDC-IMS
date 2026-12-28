@@ -41,7 +41,7 @@ fun RegisterScreen(viewModel: RegisterViewModel, onBack: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         LanguageToggle(Modifier.align(Alignment.End))
-        Text(tr("註冊帳號", "Create account"), style = MaterialTheme.typography.headlineMedium)
+        Text(tr("註冊管理者帳號", "Create an administrator account"), style = MaterialTheme.typography.headlineMedium)
         Text(tr("需要團部通行碼才能註冊", "A department access code is required to register"), style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(8.dp))
         LabeledField(state.username, viewModel::onUsernameChange, tr("使用者名稱", "Username"), state.usernameError, enabled)

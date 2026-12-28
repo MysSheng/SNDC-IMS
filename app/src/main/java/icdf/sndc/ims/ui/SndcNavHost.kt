@@ -43,7 +43,7 @@ private object Routes {
     const val NAVIGATION = "navigation"
     const val FLOOR_PLAN = "navigation/floor-plan/{locationId}"
     const val ASSET_DETAIL = "asset/{id}"
-    const val ASSET_FORM = "asset-form?id={id}&year={year}&quarter={quarter}"
+    const val ASSET_FORM = "asset-form?id={id}"
     const val INDOOR_NAV = "indoor-nav/{siteId}/{floor}/{roomCode}?name={name}"
     const val OFFICE_PICKER = "office-picker/{siteId}?count={count}"
     const val OFFICE_ASSETS = "office-assets/{siteId}/{floor}/{roomCode}?name={name}"
@@ -57,13 +57,7 @@ private object Routes {
 
     fun floorPlan(locationId: String) = "navigation/floor-plan/$locationId"
     fun assetDetail(id: String) = "asset/$id"
-    fun assetForm(id: String? = null, year: Int? = null, quarter: Int? = null): String {
-        val params = buildList {
-            id?.let { add("id=$it") }
-            if (year != null && quarter != null) { add("year=$year"); add("quarter=$quarter") }
-        }
-        return if (params.isEmpty()) "asset-form" else "asset-form?" + params.joinToString("&")
-    }
+    fun assetForm(id: String? = null) = if (id == null) "asset-form" else "asset-form?id=$id"
 }
 
 @Composable
@@ -71,6 +65,7 @@ fun SndcNavHost(container: AppContainer) {
     val nav = rememberNavController()
     val session by container.session.session.collectAsStateWithLifecycle()
     val loggedIn = session != null
+    val isAdmin = session?.user?.isAdmin == true
 
     // 依登入狀態切換：登入／註冊成功 → 首頁；登出或 Token 失效 → 登入頁
     LaunchedEffect(loggedIn) {
@@ -97,13 +92,14 @@ fun SndcNavHost(container: AppContainer) {
         composable(Routes.HOME) {
             HomeScreen(
                 username = session?.user?.username.orEmpty(),
+                isAdmin = isAdmin,
                 onOpenSmartOffice = { nav.navigate(Routes.SMART_OFFICE) },
                 onOpenNavigation = { nav.navigate(Routes.NAVIGATION) },
                 onLogout = { container.authRepository.logout() },
             )
         }
         composable(Routes.SMART_OFFICE) { entry ->
-            val vm = viewModel { AssetListViewModel(container.assetRepository) }
+            val vm = viewModel { AssetListViewModel(container.assetRepository, isAdmin) }
             // 從平面圖選好辦公室後回到這裡：把結果交給 ViewModel（存放辦公室對話框仍開著）
             val picked by entry.savedStateHandle.getStateFlow<ArrayList<String>?>(OfficePick.RESULT_KEY, null)
                 .collectAsStateWithLifecycle()
@@ -113,7 +109,7 @@ fun SndcNavHost(container: AppContainer) {
                     entry.savedStateHandle.remove<ArrayList<String>>(OfficePick.RESULT_KEY)
                 }
             }
-            val agentVm = viewModel { AgentChatViewModel(container.agentRepository) }
+            val agentVm = viewModel { AgentChatViewModel(container.agentRepository, isAdmin) }
             val importVm = viewModel { AssetImportViewModel(container.assetRepository) }
             SmartOfficeScreen(
                 viewModel = vm,
@@ -121,8 +117,7 @@ fun SndcNavHost(container: AppContainer) {
                 importViewModel = importVm,
                 onBack = { nav.popBackStack() },
                 onOpen = { id -> nav.navigate(Routes.assetDetail(id)) },
-                // 新增時帶入清單目前選的盤點期別（若已選到季度）
-                onCreate = { nav.navigate(Routes.assetForm(year = vm.state.value.year, quarter = vm.state.value.quarter)) },
+                onCreate = { nav.navigate(Routes.assetForm()) },
                 onEdit = { id -> nav.navigate(Routes.assetForm(id)) },
                 onPickOffice = { siteId, count -> nav.navigate(Routes.officePicker(siteId, count)) },
             )
@@ -174,12 +169,12 @@ fun SndcNavHost(container: AppContainer) {
             arguments = listOf(navArgument("id") { type = NavType.StringType }),
         ) { entry ->
             val id = entry.arguments?.getString("id").orEmpty()
-            val vm = viewModel { AssetDetailViewModel(container.assetRepository, id) }
+            val vm = viewModel { AssetDetailViewModel(container.assetRepository, id, isAdmin) }
             AssetDetailScreen(
                 viewModel = vm,
                 onBack = { nav.popBackStack() },
                 onEdit = { nav.navigate(Routes.assetForm(id)) },
-                onDeleted = { nav.popBackStack() },
+                onClosed = { nav.popBackStack() },
                 onGuide = { siteId, floor, roomCode, name -> nav.navigate(Routes.indoorNav(siteId, floor, roomCode, name)) },
             )
         }
@@ -204,14 +199,10 @@ fun SndcNavHost(container: AppContainer) {
             Routes.ASSET_FORM,
             arguments = listOf(
                 navArgument("id") { type = NavType.StringType; nullable = true; defaultValue = null },
-                navArgument("year") { type = NavType.StringType; nullable = true; defaultValue = null },
-                navArgument("quarter") { type = NavType.StringType; nullable = true; defaultValue = null },
             ),
         ) { entry ->
             val id = entry.arguments?.getString("id")
-            val year = entry.arguments?.getString("year")?.toIntOrNull()
-            val quarter = entry.arguments?.getString("quarter")?.toIntOrNull()
-            val vm = viewModel { AssetFormViewModel(container.assetRepository, id, year, quarter) }
+            val vm = viewModel { AssetFormViewModel(container.assetRepository, id) }
             AssetFormScreen(
                 viewModel = vm,
                 onBack = { nav.popBackStack() },
