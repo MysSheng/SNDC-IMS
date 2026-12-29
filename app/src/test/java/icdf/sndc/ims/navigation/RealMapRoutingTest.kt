@@ -1,6 +1,7 @@
 package icdf.sndc.ims.navigation
 
 import icdf.sndc.ims.navigation.RoutingTest.Companion.assertLegalSteps
+import icdf.sndc.ims.ui.navigation.ar.ArMarkers
 import icdf.sndc.ims.ui.navigation.routing.BuildingMap
 import icdf.sndc.ims.ui.navigation.routing.FloorGrid
 import icdf.sndc.ims.ui.navigation.routing.GridPosition
@@ -20,6 +21,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import kotlin.math.abs
 
 /**
  * 用實際的資料中心格子地圖（app/src/main/assets/maps/）測試。
@@ -202,6 +204,29 @@ class RealMapRoutingTest {
         // 1F 樓梯 S 上樓：落在 2F 樓梯同一列最近的 S 格
         assertEquals(GridPosition(2, 33, 20), map.stairTransfer(GridPosition(1, 34, 20), 2)!!.landing)
         assertEquals(GridPosition(1, 34, 21), map.stairTransfer(GridPosition(2, 32, 21), 1)!!.landing)
+    }
+
+    @Test
+    fun arMarkers_resolveAndStandNextToTheirOfficeDoor() {
+        val file = listOf(File("src/main/assets/maps/ar/ar_markers.json"), File("app/src/main/assets/maps/ar/ar_markers.json")).firstOrNull { it.exists() }
+        assumeTrue("ar_markers.json not present; skipping", file != null)
+        val specs = ArMarkers.parse(file!!.readText())
+        assertTrue(specs.isNotEmpty())
+        val router = Router(map)
+        for (spec in specs) {
+            val m = ArMarkers.resolve(spec, map).getOrThrow()
+            assertTrue("${spec.id}: image ${spec.image} missing", File(file.parentFile, spec.image).exists())
+            // 圖卡貼在辦公室門上或門旁一格的外牆、朝走廊：掃到後所在的格子就是該辦公室的門外格，或緊鄰門外格。
+            // 沒有門的位置（例如大廳）不檢查。
+            val outside = spec.room?.let { map.doorOutsideCells(spec.floor, it) }.orEmpty()
+            if (outside.isNotEmpty()) {
+                assertTrue("${spec.id} not next to the door of ${spec.room}", outside.any { abs(it.x - m.standCell.x) + abs(it.y - m.standCell.y) <= 1 })
+            }
+            // 從圖卡處可以導航到每一間辦公室
+            for (f in map.floorNumbers) for (room in offices(f)) {
+                assertNotNull("${spec.id} -> ${f}F $room", router.route(m.standCell, map.doorOutsideCells(f, room)))
+            }
+        }
     }
 
     private fun stairUsed(path: List<GridPosition>): String? =

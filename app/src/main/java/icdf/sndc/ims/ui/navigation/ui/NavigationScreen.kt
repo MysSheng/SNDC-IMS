@@ -34,6 +34,10 @@ import androidx.compose.material.icons.filled.Straight
 import androidx.compose.material.icons.filled.UTurnLeft
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -77,6 +81,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icdf.sndc.ims.ui.common.tr
 import icdf.sndc.ims.ui.navigation.FloorPlanData
+import icdf.sndc.ims.ui.navigation.ar.ArNavLayer
+import icdf.sndc.ims.ui.navigation.ar.ArScanPrompt
+import icdf.sndc.ims.ui.navigation.ar.NavMode
 import icdf.sndc.ims.ui.navigation.routing.Direction
 import icdf.sndc.ims.ui.navigation.routing.GridPosition
 import icdf.sndc.ims.ui.navigation.routing.Instruction
@@ -102,7 +109,9 @@ private const val FOLLOW_ANCHOR_Y = 0.55f    // 跟隨時使用者在畫面中�
 /**
  * 室內導航畫面（比照 Google 導航，手機直向）：只讀 [IndoorNavViewModel] 的狀態，不做路線計算。
  *
- * 地圖北朝上固定、鏡頭跟隨使用者；手動拖曳／縮放後暫停跟隨並顯示「回到目前位置」。
+ * - 平面模式：地圖北朝上固定、鏡頭跟隨使用者；手動拖曳／縮放後暫停跟隨並顯示「回到目前位置」。
+ * - AR 模式：背景換成相機畫面，上方指示列、下方小卡、除錯按鈕照舊疊在上面；掃到圖卡前只顯示「請掃描你身邊的圖卡」。
+ * - 右上角切換平面／AR（測試期手動切換）。
  */
 @Composable
 fun NavigationScreen(viewModel: IndoorNavViewModel, onExit: () -> Unit) {
@@ -126,6 +135,21 @@ fun NavigationScreen(viewModel: IndoorNavViewModel, onExit: () -> Unit) {
                 onMove = viewModel::move,
                 onFloorChange = viewModel::simulateFloorChange,
                 onExit = onExit,
+                mode = ui.mode,
+                arSelectable = ui.arSupported != false,
+                onModeChange = viewModel::setPreferredMode,
+                arLocalized = ui.arLocalized,
+                notice = ui.arMessage.takeIf { ui.mode == NavMode.FLAT && ui.preferredMode == NavMode.AR },
+                arBackground = {
+                    ArNavLayer(
+                        cameraGranted = ui.cameraGranted,
+                        images = ui.arMarkerImages,
+                        listener = viewModel,
+                        onCameraPermission = viewModel::onCameraPermission,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                },
+                arPrompt = { ArScanPrompt(ui.arStatus, ui.arMessage) },
             )
         }
     }
@@ -139,25 +163,52 @@ private fun NavigationContent(
     onMove: (Direction) -> Unit,
     onFloorChange: (up: Boolean) -> Unit,
     onExit: () -> Unit,
+    mode: NavMode,
+    arSelectable: Boolean,
+    onModeChange: (NavMode) -> Unit,
+    arLocalized: Boolean,
+    notice: String?,
+    arBackground: @Composable () -> Unit,
+    arPrompt: @Composable () -> Unit,
 ) {
     val following = rememberSaveable { mutableStateOf(true) }
+    val ar = mode == NavMode.AR
     Box(Modifier.fillMaxSize()) {
-        if (plan != null) {
+        if (ar) {
+            arBackground()
+        } else if (plan != null) {
             // 換樓層時重建畫布（使用者標記直接跳到新樓層，不做動畫）
             key(nav.position.floor) {
                 NavMap(plan = plan, nav = nav, following = following, modifier = Modifier.fillMaxSize())
             }
         }
 
+        // AR 模式掃到圖卡前，還不知道使用者在哪裡：只顯示掃描提示
+        if (ar && !arLocalized) Box(Modifier.align(Alignment.Center).padding(24.dp)) { arPrompt() }
+
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-            InstructionBanner(nav)
-            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.End) {
+            if (!ar || arLocalized) InstructionBanner(nav) else Spacer(Modifier.statusBarsPadding())
+            Row(
+                Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ModeToggle(mode, arSelectable, onModeChange)
                 Surface(shape = MaterialTheme.shapes.small, tonalElevation = 3.dp, shadowElevation = 2.dp) {
                     Text(
                         floorLabel(nav.position.floor),
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
+                }
+            }
+            // 想用 AR 但改用平面時的原因（不支援 AR、沒有相機權限）
+            if (notice != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.small, tonalElevation = 3.dp,
+                    modifier = Modifier.align(Alignment.End).padding(horizontal = 12.dp),
+                ) {
+                    Text(notice, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
         }
@@ -175,7 +226,7 @@ private fun NavigationContent(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (!following.value) {
+                if (!ar && !following.value) {
                     ExtendedFloatingActionButton(
                         onClick = { following.value = true },
                         icon = { Icon(Icons.Filled.MyLocation, contentDescription = null) },
@@ -184,6 +235,26 @@ private fun NavigationContent(
                 }
             }
             TripCard(nav, onExit)
+        }
+    }
+}
+
+/** 右上角的平面／AR 切換（測試期手動；之後可改由手機朝向自動切換，見 NavModeSuggestion）。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModeToggle(mode: NavMode, arSelectable: Boolean, onModeChange: (NavMode) -> Unit) {
+    val options = listOf(NavMode.FLAT to tr("平面", "Map"), NavMode.AR to "AR")
+    Surface(shape = MaterialTheme.shapes.extraLarge, tonalElevation = 3.dp, shadowElevation = 2.dp) {
+        SingleChoiceSegmentedButtonRow {
+            options.forEachIndexed { i, (m, label) ->
+                SegmentedButton(
+                    selected = mode == m,
+                    onClick = { onModeChange(m) },
+                    enabled = m == NavMode.FLAT || arSelectable,
+                    shape = SegmentedButtonDefaults.itemShape(index = i, count = options.size),
+                    label = { Text(label) },
+                )
+            }
         }
     }
 }
