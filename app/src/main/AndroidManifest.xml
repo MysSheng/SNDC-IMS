@@ -3,6 +3,10 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- AR 導航（相機畫面＋圖卡定位）；沒有相機或不支援 AR 的裝置仍可安裝，自動改用平面導航 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
 
     <application
         android:name=".SndcApp"
@@ -15,6 +19,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.SNDC_IMS"
         tools:targetApi="31">
+        <!-- ARCore 為選用：不支援的裝置照常安裝 -->
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -79,11 +79,18 @@ class NavigationSession(
     val state: StateFlow<NavigationState> = _state.asStateFlow()
 
     init {
-        val first = plan(start, rerouteCount = 0)
-        // 一開始的箭頭朝向路線的第一步
+        restartFrom(start)
+    }
+
+    /**
+     * 從 [start] 重新開始（不算偏離重算），例如 AR 模式掃到圖卡、得知使用者真正的位置時。
+     * 箭頭朝向路線的第一步。
+     */
+    fun restartFrom(start: GridPosition): NavigationState {
+        val first = plan(start, rerouteCount = _state.value.rerouteCount)
         val path = first.route?.path
         val heading = if (path != null && path.size > 1) Direction.of(path[1].x - path[0].x, path[1].y - path[0].y) else null
-        _state.value = first.copy(heading = heading ?: Direction.S)
+        return first.copy(heading = heading ?: Direction.S).also { _state.value = it }
     }
 
     /** 收到新的位置。 */
